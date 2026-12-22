@@ -1,4 +1,4 @@
-import { dirname, isChildPath, isSubPath } from "../utils";
+import { dirname, isChildPath, isSubPath, toUint8Array } from "../utils";
 import { throwNotFoundError, throwTypeMismatchError } from "../errorHelpers";
 
 /**
@@ -237,41 +237,43 @@ export class FileSystem {
   }
 
   /**
-   * Returns file contents for given file descriptor. Descriptor must be concrete object from 'registry' Map.
+   * Returns copy of file contents for given file descriptor. Descriptor must be concrete object from 'registry' Map.
+   * Only bytes from 'start' (inclusive) to 'end' (exclusive) offsets are returned, if they are set.
    * Throws 'NotFoundError' DOMException if file contents for given descriptor couldn't be found on virtual disk.
    *
    * @param descriptor
+   * @param start
+   * @param end
    */
-  readFile(descriptor: FileDescriptor): ArrayBuffer {
+  readFile(descriptor: FileDescriptor, start = 0, end?: number): ArrayBuffer {
     const buffer = this.disk.get(descriptor);
     if (!buffer) {
       throwNotFoundError("No file for given descriptor was found.");
     }
-    return buffer;
+    return buffer.slice(start, end);
   }
 
   /**
-   * Writes given file contents to virtual disk.
+   * Writes copy of given file contents to virtual disk.
    * Throws 'NotFoundError' DOMException if no record on disk was found for given descriptor.
    * Throws RangeError if contents size is larger than free disk space.
    *
    * @param descriptor
    * @param data
    */
-  writeFile(descriptor: FileDescriptor, data: ArrayBuffer) {
+  writeFile(descriptor: FileDescriptor, data: AllowSharedBufferSource) {
     if (!this.disk.has(descriptor)) {
       throwNotFoundError("No allocated memory for given descriptor.");
     }
-    const freeSpace = this.getFreeDiskSpace();
-    const oldFileSize = this.disk.get(descriptor)?.byteLength || 0;
-    if (data.byteLength > freeSpace + oldFileSize) {
+    const availableSpace = this.getAvailableSpace(descriptor);
+    if (data.byteLength > availableSpace) {
       throw new RangeError(
         `Not enough free space to write file. File size: ${
           data.byteLength
-        } bytes; Free disk space: ${freeSpace + oldFileSize} bytes.`
+        } bytes; Free disk space: ${availableSpace} bytes.`
       );
     }
-    this.disk.set(descriptor, data);
+    this.disk.set(descriptor, new Uint8Array(toUint8Array(data)).buffer);
     descriptor.size = data.byteLength;
     descriptor.lastModified = Date.now();
   }
@@ -423,6 +425,20 @@ export class FileSystem {
       return this.diskSize - this.getUsedDiskSpace();
     }
     return Infinity;
+  }
+
+  /**
+   * Returns the largest size in bytes, which given file can have, i.e. free disk space plus current file size.
+   * Throws 'NotFoundError' DOMException if no record on disk was found for given descriptor.
+   *
+   * @param descriptor
+   */
+  getAvailableSpace(descriptor: FileDescriptor): number {
+    const buffer = this.disk.get(descriptor);
+    if (!buffer) {
+      throwNotFoundError("No file for given descriptor was found.");
+    }
+    return this.getFreeDiskSpace() + buffer.byteLength;
   }
 
   /**

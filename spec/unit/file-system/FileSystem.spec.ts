@@ -217,6 +217,23 @@ describe("FileSystem class", () => {
       expect(buffer).toBeInstanceOf(ArrayBuffer);
     });
 
+    it("should return copy of file content", () => {
+      new Uint8Array(fs.readFile(descriptor)).fill(255);
+      expect(new Uint8Array(fs.readFile(descriptor))).toEqual(
+        new Uint8Array(1024)
+      );
+    });
+
+    it("should return only requested range of file content", () => {
+      fs.writeFile(descriptor, new Uint8Array([1, 2, 3, 4, 5]));
+      expect(new Uint8Array(fs.readFile(descriptor, 1, 3))).toEqual(
+        new Uint8Array([2, 3])
+      );
+      expect(new Uint8Array(fs.readFile(descriptor, 3, 10))).toEqual(
+        new Uint8Array([4, 5])
+      );
+    });
+
     it("should throw error when file for given descriptor is invalid", () => {
       const fakeDescriptor: FileDescriptor = {
         ...descriptor,
@@ -251,6 +268,23 @@ describe("FileSystem class", () => {
       expect(existingData[size - 1]).toBe(255);
     });
 
+    it("should store copy of given data", () => {
+      fs.writeFile(descriptor, data);
+      view.fill(1);
+      const contents = new Uint8Array(fs.readFile(descriptor));
+      expect(contents[0]).toBe(0);
+      expect(contents[size - 1]).toBe(255);
+    });
+
+    it("should store only bytes covered by given view", () => {
+      const bytes = new Uint8Array([1, 2, 3, 4, 5]);
+      fs.writeFile(descriptor, bytes.subarray(1, 3));
+      expect(new Uint8Array(fs.readFile(descriptor))).toEqual(
+        new Uint8Array([2, 3])
+      );
+      expect(descriptor.size).toBe(2);
+    });
+
     it("should update size property of file descriptor", () => {
       expect(descriptor.size).toBe(1024);
       const newData = new Uint8Array(10);
@@ -273,6 +307,23 @@ describe("FileSystem class", () => {
         expect(e).toBeInstanceOf(DOMException);
         expect((e as DOMException).name).toBe("NotFoundError");
       }
+    });
+  });
+
+  describe("getAvailableSpace() method", () => {
+    it("should return free disk space including space occupied by given file", () => {
+      const descriptor = limitedFs.createFile("file", { size: 12 });
+      limitedFs.createFile("other", { size: 100 });
+      expect(limitedFs.getAvailableSpace(descriptor)).toBe(412);
+      expect(fs.getAvailableSpace(fs.createFile("file"))).toBe(Infinity);
+    });
+
+    it("should throw NotFoundError DOMException when file was removed", () => {
+      const descriptor = fs.createFile("file");
+      fs.remove("file");
+      expect(() => fs.getAvailableSpace(descriptor)).toThrow(
+        expect.objectContaining({ name: "NotFoundError" })
+      );
     });
   });
 

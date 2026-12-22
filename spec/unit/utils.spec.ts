@@ -3,6 +3,9 @@ import {
   appendNullBytes,
   basename,
   concatArrayBuffers,
+  enforceUnsignedLongLong,
+  toUint8Array,
+  toUnsignedLongLong,
   copyArrayBuffer,
   dirname,
   isChildPath,
@@ -159,6 +162,15 @@ describe("Utility functions", () => {
       );
     });
 
+    it("should respect offset and length of views", () => {
+      const bytes = new Uint8Array([1, 2, 3, 4, 5]);
+      const result = concatArrayBuffers([
+        bytes.subarray(1, 3),
+        new DataView(bytes.buffer, 4, 1),
+      ]);
+      expect(new Uint8Array(result)).toEqual(new Uint8Array([2, 3, 5]));
+    });
+
     describe("appendNullBytes() function", () => {
       it("should append Null bytes to given ArrayBuffer and return new ArrayBuffer", () => {
         const str = "Test";
@@ -168,5 +180,60 @@ describe("Utility functions", () => {
         expect(decodedStr).toBe("Test\x00\x00\x00");
       });
     });
+  });
+
+  describe("toUint8Array() function", () => {
+    it("should return view of exactly the bytes covered by given buffer source", () => {
+      const { buffer } = new Uint8Array([1, 2, 3, 4, 5, 6]);
+      expect(toUint8Array(buffer)).toEqual(new Uint8Array([1, 2, 3, 4, 5, 6]));
+      expect(toUint8Array(new Uint16Array(buffer, 2, 1))).toEqual(
+        new Uint8Array([3, 4])
+      );
+      expect(toUint8Array(new DataView(buffer, 1, 3))).toEqual(
+        new Uint8Array([2, 3, 4])
+      );
+    });
+  });
+
+  describe("toUnsignedLongLong() function", () => {
+    it.each([
+      [1.9, 1],
+      [-0.5, 0],
+      ["2", 2],
+      [null, 0],
+      [undefined, 0],
+      [NaN, 0],
+      [Infinity, 0],
+      [-Infinity, 0],
+      [-1, 0], // 2^64 - 1 is not representable, Chrome's native stream uses 0 too
+      [-4096, 2 ** 64 - 4096],
+      [2 ** 64 + 4096, 4096],
+    ])("should convert %s to %s", (value, expected) => {
+      expect(toUnsignedLongLong(value)).toBe(expected);
+    });
+
+    it("should throw TypeError when value is not convertible to number", () => {
+      expect(() => toUnsignedLongLong(BigInt(1))).toThrow(TypeError);
+      expect(() => toUnsignedLongLong(Symbol())).toThrow(TypeError);
+    });
+  });
+
+  describe("enforceUnsignedLongLong() function", () => {
+    it.each([
+      [1.9, 1],
+      [-0.5, 0],
+      ["2", 2],
+      [null, 0],
+      [Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER],
+    ])("should convert %s to %s", (value, expected) => {
+      expect(enforceUnsignedLongLong(value)).toBe(expected);
+    });
+
+    it.each([-1, NaN, undefined, Infinity, -Infinity, 2 ** 53, BigInt(1)])(
+      "should throw TypeError for %s",
+      (value) => {
+        expect(() => enforceUnsignedLongLong(value)).toThrow(TypeError);
+      }
+    );
   });
 });

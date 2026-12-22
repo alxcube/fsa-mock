@@ -127,13 +127,12 @@ export class API {
   createFile(path: string, contents?: BufferSource): void {
     const descriptor = this.fs().createFile(path);
     if (contents) {
-      const buffer = "buffer" in contents ? contents.buffer : contents;
-      this.fs().writeFile(descriptor, buffer);
+      this.fs().writeFile(descriptor, contents);
     }
   }
 
   /**
-   * Returns file contents ArrayBuffer if it exists at given path.
+   * Returns copy of file contents as ArrayBuffer if it exists at given path.
    *
    * @param path
    */

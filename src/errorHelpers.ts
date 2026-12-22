@@ -43,6 +43,17 @@ export function throwNotFoundError(
 }
 
 /**
+ * Throws 'QuotaExceededError' DOMException.
+ *
+ * @param message
+ */
+export function throwQuotaExceededError(
+  message = "Not enough free space"
+): never {
+  throw new DOMException(message, "QuotaExceededError");
+}
+
+/**
  * Throws 'TypeMismatchError' DOMException.
  *
  * @param message
