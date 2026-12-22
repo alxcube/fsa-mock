@@ -4,10 +4,23 @@ import type { PermissionsManager } from "../permissions";
 import { throwNotAllowedError } from "../errorHelpers";
 
 /**
+ * Value, which can't be cloned.
+ */
+const uncloneable = () => {};
+
+/**
  * FileSystemHandle mock class. Handle is bound to location, i.e. file system, path and kind of entry, but not to the
  * entry itself: it works with any entry of the same kind, which exists at the path at the moment of operation.
  */
 export abstract class Handle implements FileSystemHandle {
+  /**
+   * JavaScript classes can't support structured cloning: the clone would be an object without methods. Own enumerable
+   * property with a function makes structuredClone(), postMessage() and IndexedDB throw 'DataCloneError' DOMException
+   * instead. The function is the same for all handles, so it doesn't affect their comparison in tests.
+   * @protected
+   */
+  protected readonly uncloneable = uncloneable;
+
   /**
    * Stores file system entry name.
    * @private
