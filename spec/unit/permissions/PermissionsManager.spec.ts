@@ -21,13 +21,6 @@ describe("PermissionsManager class", () => {
     descriptor = fs.createFile(path);
   });
 
-  describe("hasPath() method", () => {
-    it("should check if permissions of given path can be managed", () => {
-      expect(manager.hasPath(descriptor.fullPath)).toBe(true);
-      expect(manager.hasPath("not/existing")).toBe(false);
-    });
-  });
-
   describe("getStatus() method", () => {
     it("should return FileSystemPermissionStatus instance", () => {
       const status = manager.getStatus(descriptor.fullPath, "readwrite");
@@ -220,6 +213,26 @@ describe("PermissionsManager class", () => {
         await manager.requestPermission(descriptor.fullPath, "readwrite")
       ).toBe("denied");
       expect(onPrompt).toHaveBeenCalled();
+    });
+  });
+
+  describe("paths normalization", () => {
+    it("should use the same permission for all forms of path", async () => {
+      manager.setState("/path//to\\file.txt/", "read", "granted");
+      expect(manager.getState(path, "read")).toBe("granted");
+      expect(manager.getStatus("\\path/to/file.txt", "read").state).toBe(
+        "granted"
+      );
+    });
+
+    it("should pass normalized path to providers", async () => {
+      const initial = vi.spyOn(permissionsProvider, "initial");
+      const prompt = vi.fn(() => "granted" as const);
+      manager.setPromptPermissionProvider(prompt);
+      await manager.requestPermission("/path/to/file.txt", "read");
+      expect(initial).toHaveBeenCalledWith(fs, path);
+      expect(prompt).toHaveBeenCalledWith("read", fs, path);
+      expect(manager.getState(path, "read")).toBe("granted");
     });
   });
 

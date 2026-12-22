@@ -383,4 +383,49 @@ describe("PickerFactories class", () => {
       });
     });
   });
+
+  describe("paths normalization", () => {
+    beforeEach(() => {
+      fileSystem.createFile("d/f1");
+      fileSystem.createFile("d/f2");
+    });
+
+    it("should accept any form of path in showDirectoryPicker()", async () => {
+      const showPicker = pickersFactory.createShowDirectoryPicker();
+      pickersFactory.setDirectoryPickerProvider(() => "/d/");
+      const handle = await showPicker();
+      expect(handle.name).toBe("d");
+      expect(permissionsManager.getState("d", "read")).toBe("granted");
+      await expect(handle.getFileHandle("f1")).resolves.toBeInstanceOf(
+        FileHandle
+      );
+    });
+
+    it("should accept any form of paths in showOpenFilePicker()", async () => {
+      const showPicker = pickersFactory.createShowOpenFilePicker();
+      const paths = ["/d/f1", "x/..\\d\\f2"];
+      pickersFactory.setOpenFilePickerProvider(() => paths);
+      const handles = await showPicker({ multiple: true });
+      expect(handles.map(({ name }) => name)).toEqual(["f1", "f2"]);
+      expect(permissionsManager.getState("d/f1", "read")).toBe("granted");
+      expect(paths).toEqual(["/d/f1", "x/..\\d\\f2"]);
+    });
+
+    it("should accept any form of path in showSaveFilePicker()", async () => {
+      const showPicker = pickersFactory.createShowSaveFilePicker();
+      pickersFactory.setSaveFilePickerProvider(() => "/d//new");
+      const handle = await showPicker();
+      expect(handle.name).toBe("new");
+      expect(fileSystem.isFile("d/new")).toBe(true);
+      expect(permissionsManager.getState("d/new", "readwrite")).toBe("granted");
+    });
+
+    it("should reject with TypeMismatchError when showSaveFilePicker() gets root path", async () => {
+      const showPicker = pickersFactory.createShowSaveFilePicker();
+      pickersFactory.setSaveFilePickerProvider(() => "/");
+      await expect(showPicker()).rejects.toMatchObject({
+        name: "TypeMismatchError",
+      });
+    });
+  });
 });

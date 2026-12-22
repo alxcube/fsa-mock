@@ -1,5 +1,6 @@
 import type { FileSystem, FileDescriptor } from "../file-system";
 import { enforceUnsignedLongLong, toUint8Array } from "../utils";
+import { throwNotFoundError } from "../errorHelpers";
 import { resizeContents, writeToContents } from "./fileContents";
 
 /**
@@ -23,10 +24,12 @@ export class SyncAccessHandle {
    *
    * @param fileDescriptor
    * @param fileSystem
+   * @param releaseLock Callback, which releases the lock on the file when handle is closed.
    */
   constructor(
     private fileDescriptor: FileDescriptor,
-    private fileSystem: FileSystem
+    private fileSystem: FileSystem,
+    private releaseLock?: () => void
   ) {
     this.state = "open";
     this.cursor = 0;
@@ -40,7 +43,7 @@ export class SyncAccessHandle {
       return;
     }
     this.state = "closed";
-    return;
+    this.releaseLock?.();
   }
 
   /**
@@ -48,14 +51,14 @@ export class SyncAccessHandle {
    * truncate() methods change the file directly, so there is nothing left to persist in virtual file system.
    */
   flush() {
-    this.ensureNotClosed();
+    this.ensureIsUsable();
   }
 
   /**
    * Returns the size of the file associated with the handle in bytes.
    */
   getSize(): number {
-    this.ensureNotClosed();
+    this.ensureIsUsable();
     return this.fileDescriptor.size;
   }
 
@@ -70,7 +73,7 @@ export class SyncAccessHandle {
     options: { at?: number } = {}
   ): number {
     const at = this.convertOffset(options.at);
-    this.ensureNotClosed();
+    this.ensureIsUsable();
     const readStart = at ?? this.cursor;
     const fileSize = this.getSize();
     if (readStart > fileSize) {
@@ -95,7 +98,7 @@ export class SyncAccessHandle {
    */
   truncate(bytesLength: number) {
     const newSize = enforceUnsignedLongLong(bytesLength);
-    this.ensureNotClosed();
+    this.ensureIsUsable();
     if (newSize !== this.getSize()) {
       const contents = resizeContents(
         this.fileSystem.readFile(this.fileDescriptor),
@@ -120,7 +123,7 @@ export class SyncAccessHandle {
     options: { at?: number } = {}
   ): number {
     const at = this.convertOffset(options.at);
-    this.ensureNotClosed();
+    this.ensureIsUsable();
     const writePosition = at ?? this.cursor;
     const contents = writeToContents(
       this.fileSystem.readFile(this.fileDescriptor),
@@ -144,15 +147,19 @@ export class SyncAccessHandle {
   }
 
   /**
-   * Throws 'InvalidStateError' DOMException if handle is closed.
+   * Throws 'InvalidStateError' DOMException if handle is closed, and 'NotFoundError' DOMException if the file was removed
+   * outside, even if another file exists at its path now.
    * @private
    */
-  private ensureNotClosed() {
+  private ensureIsUsable() {
     if (this.state === "closed") {
       throw new DOMException(
         "FileSystemSyncAccessHandle is closed.",
         "InvalidStateError"
       );
+    }
+    if (!this.fileSystem.isValidDescriptor(this.fileDescriptor)) {
+      throwNotFoundError();
     }
   }
 }

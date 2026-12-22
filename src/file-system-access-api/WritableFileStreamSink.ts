@@ -1,7 +1,6 @@
 import type { FileDescriptor } from "../file-system";
 import type { TemporaryFile } from "./TemporaryFile";
 import type { PermissionsManager } from "../permissions";
-import { throwNotFoundError } from "../errorHelpers";
 import { toUint8Array } from "../utils";
 import { convertWriteChunk } from "./convertWriteChunk";
 
@@ -45,11 +44,13 @@ export class WritableFileStreamSink implements UnderlyingSink<FileSystemWriteChu
    * @param temporaryFile
    * @param descriptor
    * @param permissionsManager
+   * @param releaseLock Callback, which releases the lock on the file when sink can't be used anymore.
    */
   constructor(
     private temporaryFile: TemporaryFile,
     private descriptor: FileDescriptor,
-    private permissionsManager: PermissionsManager
+    private permissionsManager: PermissionsManager,
+    private releaseLock?: () => void
   ) {
     this.textEncoder = new TextEncoder();
     this.cursor = 0;
@@ -68,7 +69,7 @@ export class WritableFileStreamSink implements UnderlyingSink<FileSystemWriteChu
     try {
       const writeParams = this.convertToWriteParams(chunk);
 
-      this.ensureFileExists();
+      this.temporaryFile.ensureTargetExists();
       this.ensureHasWritePermission();
       this.validateWriteCommand(writeParams);
 
@@ -84,8 +85,8 @@ export class WritableFileStreamSink implements UnderlyingSink<FileSystemWriteChu
           return this.doTruncate(writeParams.size!);
       }
     } catch (e) {
-      this.error = e;
-      throw e;
+      // Errored stream calls neither close() nor abort() of its sink, so this is the last chance to release the lock.
+      this.fail(e);
     }
   }
 
@@ -94,14 +95,19 @@ export class WritableFileStreamSink implements UnderlyingSink<FileSystemWriteChu
    */
   async close(): Promise<void> {
     this.ensureNotClosed("Cannot close a CLOSED writable stream");
-    this.ensureFileExists();
-    this.ensureHasWritePermission();
-    if (this.error) {
-      throw new TypeError("Cannot close a ERRORED writable stream");
+    try {
+      this.temporaryFile.ensureTargetExists();
+      this.ensureHasWritePermission();
+      if (this.error) {
+        throw new TypeError("Cannot close a ERRORED writable stream");
+      }
+      this.temporaryFile.flush();
+    } catch (e) {
+      this.fail(e);
     }
     this.isClosed = true;
-    this.temporaryFile.flush();
     this.temporaryFile.close();
+    this.releaseLock?.();
   }
 
   /**
@@ -113,6 +119,19 @@ export class WritableFileStreamSink implements UnderlyingSink<FileSystemWriteChu
   async abort(reason: unknown): Promise<void> {
     this.temporaryFile.close();
     this.error = reason;
+    this.releaseLock?.();
+  }
+
+  /**
+   * Puts sink into error state, releases the lock and throws given error.
+   *
+   * @param error
+   * @private
+   */
+  private fail(error: unknown): never {
+    this.error ??= error;
+    this.releaseLock?.();
+    throw error;
   }
 
   /**
@@ -191,16 +210,6 @@ export class WritableFileStreamSink implements UnderlyingSink<FileSystemWriteChu
       return this.textEncoder.encode(data);
     }
     return new Uint8Array(toUint8Array(data));
-  }
-
-  /**
-   * Throws 'NotFoundError' DOMException if current file was removed.
-   * @private
-   */
-  private ensureFileExists() {
-    if (!this.permissionsManager.hasPath(this.descriptor.fullPath)) {
-      throwNotFoundError();
-    }
   }
 
   /**

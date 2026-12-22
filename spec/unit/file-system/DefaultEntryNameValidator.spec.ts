@@ -21,5 +21,22 @@ describe("DefaultEntryNameValidator class", () => {
       expect(validator.isValidName("file.txt")).toBe(true);
       expect(validator.isValidName("directory.with.dots")).toBe(true);
     });
+
+    it.each(["g", "y", "gy", "gi"])(
+      "should return stable result when regular expression has '%s' flags",
+      (flags) => {
+        const custom = new RegExp("[?x]", flags);
+        custom.lastIndex = 1;
+        validator = new DefaultEntryNameValidator(custom);
+        for (let i = 0; i < 4; i++) {
+          expect(validator.isValidName("?name")).toBe(false);
+          expect(validator.isValidName("name?")).toBe(false);
+          expect(validator.isValidName("name")).toBe(true);
+          expect(validator.isValidName("X")).toBe(!flags.includes("i"));
+        }
+        expect(custom.lastIndex).toBe(1);
+        expect(custom.flags).toBe(flags);
+      }
+    );
   });
 });
