@@ -1,5 +1,5 @@
 import type { FileDescriptor, FileSystem } from "../file-system";
-import { throwQuotaExceededError } from "../errorHelpers";
+import { throwNotFoundError, throwQuotaExceededError } from "../errorHelpers";
 import { resizeContents, writeToContents } from "./fileContents";
 
 /**
@@ -54,6 +54,15 @@ export class TemporaryFile {
       throwQuotaExceededError();
     }
     this.fileSystem.writeFile(this.fileDescriptor, this.contents);
+  }
+
+  /**
+   * Throws 'NotFoundError' DOMException if target file was removed, even if another file exists at its path now.
+   */
+  ensureTargetExists() {
+    if (!this.fileSystem.isValidDescriptor(this.fileDescriptor)) {
+      throwNotFoundError();
+    }
   }
 
   /**

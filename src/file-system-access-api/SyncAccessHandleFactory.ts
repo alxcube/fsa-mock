@@ -1,6 +1,7 @@
 import { SyncAccessHandle } from "./SyncAccessHandle";
 import { TemporaryFile } from "./TemporaryFile";
 import type { FileDescriptor, FileSystem } from "../file-system";
+import { takeLock } from "../file-system/fileLocks";
 
 /**
  * SyncAccessHandle factory class.
@@ -14,12 +15,17 @@ export class SyncAccessHandleFactory {
   constructor(private readonly fileSystem: FileSystem) {}
 
   /**
-   * Creates new SyncAccessHandle instance.
+   * Creates new SyncAccessHandle instance, which holds exclusive lock on the file until it is closed.
+   * Throws 'NoModificationAllowedError' DOMException if the file is already locked.
    *
    * @param descriptor
    */
   create(descriptor: FileDescriptor): SyncAccessHandle {
-    return new SyncAccessHandle(descriptor, this.fileSystem);
+    return new SyncAccessHandle(
+      descriptor,
+      this.fileSystem,
+      takeLock(descriptor, "exclusive")
+    );
   }
 
   /**

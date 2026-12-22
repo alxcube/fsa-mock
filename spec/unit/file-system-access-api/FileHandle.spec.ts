@@ -270,4 +270,200 @@ describe("FileHandle class", () => {
       ).toBe(false);
     });
   });
+
+  describe("locks", () => {
+    const lockError = { name: "NoModificationAllowedError" };
+
+    const expectUnlocked = async () => {
+      (await handle.createSyncAccessHandle()).close();
+    };
+    const expectLocked = async () => {
+      const error = await handle.createSyncAccessHandle().catch((e) => e);
+      expect(error).toBeInstanceOf(DOMException);
+      expect(error).toMatchObject(lockError);
+    };
+
+    it("should allow multiple writable streams, but not sync access handle with them", async () => {
+      const first = await handle.createWritable();
+      const second = await handle.createWritable();
+      await expectLocked();
+      await first.close();
+      await expectLocked();
+      await second.abort();
+      await expectUnlocked();
+    });
+
+    it("should allow only one sync access handle and no streams with it", async () => {
+      const syncHandle = await handle.createSyncAccessHandle();
+      await expectLocked();
+      const error = await handle.createWritable().catch((e) => e);
+      expect(error).toBeInstanceOf(DOMException);
+      expect(error).toMatchObject(lockError);
+      syncHandle.close();
+      await (await handle.createWritable()).close();
+      await expectUnlocked();
+    });
+
+    it("should release the lock of sync access handle only once", async () => {
+      const first = await handle.createSyncAccessHandle();
+      first.close();
+      const second = await handle.createSyncAccessHandle();
+      first.close();
+      await expectLocked();
+      second.close();
+      await expectUnlocked();
+    });
+
+    it("should grant only one of concurrent exclusive locks", async () => {
+      const results = await Promise.allSettled([
+        handle.createSyncAccessHandle(),
+        handle.createSyncAccessHandle(),
+        handle.createWritable(),
+      ]);
+      expect(results.map(({ status }) => status)).toEqual([
+        "fulfilled",
+        "rejected",
+        "rejected",
+      ]);
+    });
+
+    it("should share the lock between handles of the same file", async () => {
+      const writable = await factory.create(descriptor).createWritable();
+      await expectLocked();
+      await writable.close();
+      await expectUnlocked();
+    });
+
+    it("should not lock reading and other files", async () => {
+      const syncHandle = await handle.createSyncAccessHandle();
+      await expect(handle.getFile()).resolves.toBeInstanceOf(File);
+      const other = factory.create(fs.createFile("path/to/other"));
+      (await other.createSyncAccessHandle()).close();
+      syncHandle.close();
+    });
+
+    it.each<[string, (stream: FileSystemWritableFileStream) => unknown]>([
+      ["failed write()", (s) => s.write({ type: "seek" })],
+      ["lack of space", (s) => s.truncate(2 ** 52)],
+      [
+        "failed write() during abort()",
+        (s) => {
+          const writer = s.getWriter();
+          writer.closed.catch(() => {});
+          const written = writer.write({ type: "seek" });
+          return Promise.all([written, writer.abort()]);
+        },
+      ],
+      [
+        "write() without permission",
+        (s) => {
+          permissionsManager.setState(path, "readwrite", "denied");
+          return s.write("a");
+        },
+      ],
+      [
+        "close() without permission",
+        (s) => {
+          permissionsManager.setState(path, "readwrite", "denied");
+          return s.close();
+        },
+      ],
+      [
+        "close() without space",
+        async (s) => {
+          await s.write(new Uint8Array(10));
+          fs.setTotalDiskSpace(5);
+          return s.close();
+        },
+      ],
+      [
+        "failed pipeTo()",
+        (s) =>
+          new ReadableStream({
+            start: (controller) => controller.error(new Error("source error")),
+          }).pipeTo(s),
+      ],
+    ])("should release the lock after %s", async (_, fail) => {
+      const writable = await handle.createWritable();
+      const second = await handle.createWritable();
+      await expect(fail(writable)).rejects.toBeDefined();
+      await writable.abort().catch(() => {});
+      await writable.close().catch(() => {});
+      fs.setTotalDiskSpace(Infinity);
+      permissionsManager.setState(path, "readwrite", "granted");
+      // Every stream releases only its own lock.
+      await expectLocked();
+      await second.close();
+      await expectUnlocked();
+    });
+
+    it("should keep the lock after rejected chunk, which doesn't break the stream", async () => {
+      const writable = await handle.createWritable();
+      await expect(
+        writable.write({} as FileSystemWriteChunkType)
+      ).rejects.toThrow(TypeError);
+      await expectLocked();
+      await writable.close();
+      await expectUnlocked();
+    });
+
+    it("should not take the lock when creation fails", async () => {
+      permissionsManager.setState(path, "readwrite", "prompt");
+      await expect(handle.createWritable()).rejects.toThrow();
+      await expect(handle.createSyncAccessHandle()).rejects.toThrow();
+      permissionsManager.setState(path, "readwrite", "granted");
+      await expectUnlocked();
+    });
+
+    describe("file removed outside", () => {
+      const notFound = { name: "NotFoundError" };
+      const replaceFile = () => {
+        fs.remove(path);
+        fs.writeFile(fs.createFile(path), new Uint8Array([7]));
+      };
+      const expectNewFileIntact = () => {
+        const contents = fs.readFile(fs.getFileDescriptor(path)!);
+        expect(new Uint8Array(contents)).toEqual(new Uint8Array([7]));
+      };
+
+      it("should not lock the new file", async () => {
+        const old = await handle.createSyncAccessHandle();
+        replaceFile();
+        const current = await handle.createSyncAccessHandle();
+        old.close();
+        await expectLocked();
+        current.close();
+        await expectUnlocked();
+      });
+
+      it.each<[string, (stream: FileSystemWritableFileStream) => unknown]>([
+        ["write()", (s) => s.write("a")],
+        ["seek()", (s) => s.seek(0)],
+        ["truncate()", (s) => s.truncate(0)],
+        ["close()", (s) => s.close()],
+      ])("should fail %s of old stream", async (_, operation) => {
+        const writable = await handle.createWritable();
+        await writable.write("old");
+        replaceFile();
+        await expect(operation(writable)).rejects.toMatchObject(notFound);
+        expectNewFileIntact();
+      });
+
+      it("should fail old sync access handle", async () => {
+        const syncHandle = await handle.createSyncAccessHandle();
+        replaceFile();
+        for (const operation of [
+          () => syncHandle.write(new Uint8Array([1])),
+          () => syncHandle.read(new Uint8Array(1), { at: 100 }),
+          () => syncHandle.truncate(3),
+          () => syncHandle.getSize(),
+          () => syncHandle.flush(),
+        ]) {
+          expect(operation).toThrow(expect.objectContaining(notFound));
+        }
+        syncHandle.close();
+        expectNewFileIntact();
+      });
+    });
+  });
 });

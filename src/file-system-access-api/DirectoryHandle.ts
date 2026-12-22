@@ -7,7 +7,12 @@ import type {
   FileSystem,
   EntryNameValidator,
 } from "../file-system";
-import { throwNotAllowedError, throwNotFoundError } from "../errorHelpers";
+import { isLocked } from "../file-system/fileLocks";
+import {
+  throwNoModificationAllowedError,
+  throwNotAllowedError,
+  throwNotFoundError,
+} from "../errorHelpers";
 import type { DirectoryHandleFactory } from "./DirectoryHandleFactory.ts";
 import type { FileHandleFactory } from "./FileHandleFactory.ts";
 import type { PermissionsManager } from "../permissions";
@@ -155,6 +160,7 @@ export class DirectoryHandle
     if (!this.fileSystem.exists(path)) {
       throwNotFoundError();
     }
+    this.ensureNotLocked(path);
     const { recursive = false } = options;
     this.fileSystem.remove(path, { recursive });
   }
@@ -215,6 +221,23 @@ export class DirectoryHandle
   private ensureCurrentEntryExists() {
     if (!this.fileSystem.isDirectory(this.descriptor.fullPath)) {
       throwNotFoundError();
+    }
+  }
+
+  /**
+   * Throws 'NoModificationAllowedError' DOMException if given path is path of locked file or of directory, which contains
+   * locked files at any level.
+   *
+   * @param path
+   * @private
+   */
+  private ensureNotLocked(path: string) {
+    const paths = [path, ...this.fileSystem.getDescendantPaths(path)];
+    for (const entryPath of paths) {
+      const descriptor = this.fileSystem.getDescriptor(entryPath);
+      if (descriptor?.type === "file" && isLocked(descriptor)) {
+        throwNoModificationAllowedError();
+      }
     }
   }
 

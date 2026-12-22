@@ -503,6 +503,67 @@ describe("DirectoryHandle class", () => {
     );
   });
 
+  describe("removeEntry() method with locked files", () => {
+    const lockError = { name: "NoModificationAllowedError" };
+
+    const expectLocked = async (
+      name: string,
+      options?: FileSystemRemoveOptions
+    ) => {
+      const paths = fs.getDescendantPaths("");
+      const error = await handle.removeEntry(name, options).catch((e) => e);
+      expect(error).toBeInstanceOf(DOMException);
+      expect(error).toMatchObject(lockError);
+      expect(fs.getDescendantPaths("")).toEqual(paths);
+    };
+
+    it("should reject while file has open streams", async () => {
+      const file = await handle.getFileHandle("file-at-root.txt");
+      const first = await file.createWritable();
+      const second = await file.createWritable();
+      await expectLocked("file-at-root.txt");
+      await first.close();
+      await expectLocked("file-at-root.txt");
+      await second.abort();
+      await handle.removeEntry("file-at-root.txt");
+      expect(fs.exists("file-at-root.txt")).toBe(false);
+    });
+
+    it("should reject while file has open sync access handle", async () => {
+      const file = await handle.getFileHandle("file-at-root.txt");
+      const syncHandle = await file.createSyncAccessHandle();
+      await expectLocked("file-at-root.txt");
+      syncHandle.close();
+      await handle.removeEntry("file-at-root.txt");
+    });
+
+    it("should not remove anything while directory contains locked file", async () => {
+      const dir1 = await handle.getDirectoryHandle("dir1");
+      const subdir1 = await dir1.getDirectoryHandle("subdir1");
+      const file = await subdir1.getFileHandle("text.txt");
+      const writable = await file.createWritable();
+      await expectLocked("dir1", { recursive: true });
+      // As in Chrome, the lock is checked before emptiness of directory.
+      await expectLocked("dir1");
+      await handle.removeEntry("dir2", { recursive: true });
+      await writable.write("abc");
+      await writable.close();
+      expect(fs.getFileSize("dir1/subdir1/text.txt")).toBe(3);
+      await handle.removeEntry("dir1", { recursive: true });
+      expect(fs.exists("dir1")).toBe(false);
+    });
+
+    it("should not restrict FileSystem.remove()", async () => {
+      const file = await handle.getFileHandle("file-at-root.txt");
+      const writable = await file.createWritable();
+      fs.remove("file-at-root.txt");
+      expect(fs.exists("file-at-root.txt")).toBe(false);
+      await expect(writable.close()).rejects.toMatchObject({
+        name: "NotFoundError",
+      });
+    });
+  });
+
   describe("iteration", () => {
     const methods = ["keys", "values", "entries"] as const;
     const doneResult = { done: true, value: undefined };
