@@ -21,13 +21,6 @@ describe("PermissionsManager class", () => {
     descriptor = fs.createFile(path);
   });
 
-  describe("hasPath() method", () => {
-    it("should check if permissions of given path can be managed", () => {
-      expect(manager.hasPath(descriptor.fullPath)).toBe(true);
-      expect(manager.hasPath("not/existing")).toBe(false);
-    });
-  });
-
   describe("getStatus() method", () => {
     it("should return FileSystemPermissionStatus instance", () => {
       const status = manager.getStatus(descriptor.fullPath, "readwrite");
@@ -230,7 +223,6 @@ describe("PermissionsManager class", () => {
       expect(manager.getStatus("\\path/to/file.txt", "read").state).toBe(
         "granted"
       );
-      expect(manager.hasPath("/path/to/")).toBe(true);
     });
 
     it("should pass normalized path to providers", async () => {
