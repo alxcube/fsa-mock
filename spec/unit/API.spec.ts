@@ -145,6 +145,24 @@ describe("API class", () => {
         );
       });
 
+      it("should not leave file when there is not enough space for its content", () => {
+        mock.install({ diskSize: 2 });
+        const content = new Uint8Array(3);
+        expect(() => mock.createFile("file", content)).toThrow(RangeError);
+        expect(mock.exists("file")).toBe(false);
+        mock.createFile("file", content.subarray(1));
+        expect(mock.fs().getFileSize("file")).toBe(2);
+      });
+
+      it("should keep existing file when it can't be created again", () => {
+        mock.install({ diskSize: 2 });
+        mock.createFile("file", new Uint8Array([1, 2]));
+        expect(() => mock.createFile("file", new Uint8Array(3))).toThrow(
+          TypeError
+        );
+        expect(mock.fs().getFileSize("file")).toBe(2);
+      });
+
       it("should store copy of given content", () => {
         mock.install();
         const bytes = new Uint8Array([1, 2, 3]);
