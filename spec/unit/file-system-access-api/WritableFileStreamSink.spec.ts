@@ -2,7 +2,7 @@ import { beforeEach, describe, it, expect, vi } from "vitest";
 import {
   FileDescriptor,
   FileSystem,
-  SyncAccessHandle,
+  TemporaryFile,
   WritableFileStreamSink,
   PermissionsManager,
   PermissionsProvider,
@@ -16,7 +16,7 @@ describe("WritableFileStreamSink class", () => {
   let permissionsProvider: PermissionsProvider;
   let permissionsManager: PermissionsManager;
   let descriptor: FileDescriptor;
-  let syncAccessHandle: SyncAccessHandle;
+  let temporaryFile: TemporaryFile;
   let sink: WritableFileStreamSink;
 
   beforeEach(() => {
@@ -29,9 +29,9 @@ describe("WritableFileStreamSink class", () => {
     permissionsManager = new PermissionsManager(fs, permissionsProvider);
     descriptor = fs.createFile("file.txt");
     fs.writeFile(descriptor, new ArrayBuffer(10));
-    syncAccessHandle = new SyncAccessHandle(descriptor, fs, true);
+    temporaryFile = new TemporaryFile(descriptor, fs, true);
     sink = new WritableFileStreamSink(
-      syncAccessHandle,
+      temporaryFile,
       descriptor,
       permissionsManager
     );
@@ -142,7 +142,7 @@ describe("WritableFileStreamSink class", () => {
 
     it("should truncate file to larger size when there's not enough memory in file to accept new chunk", async () => {
       await sink.write({ type: "truncate", size: 2 });
-      const spy = vi.spyOn(syncAccessHandle, "truncate");
+      const spy = vi.spyOn(temporaryFile, "truncate");
       await sink.write(new Uint8Array([1, 2, 3, 4]));
       expect(spy).toHaveBeenCalledWith(4);
     });
@@ -160,18 +160,42 @@ describe("WritableFileStreamSink class", () => {
 
     it("should write stringified data when data is not BufferSource, Blob or string", async () => {
       await sink.write({ type: "truncate", size: 0 });
-      // eslint-disable-next-line @typescript-eslint/ban-ts-comment
-      // @ts-ignore
-      await sink.write({});
-      // eslint-disable-next-line @typescript-eslint/ban-ts-comment
-      // @ts-ignore
-      await sink.write([1, 2, 3]);
+      // Primitive chunks and any 'data' of 'write' command are converted to strings.
+      const chunks = [
+        5,
+        true,
+        { type: "write", data: {} },
+        { type: "write", data: [1, 2, 3] },
+      ];
+      for (const chunk of chunks) {
+        await sink.write(chunk as FileSystemWriteChunkType);
+      }
 
       await sink.close();
 
       const contents = new TextDecoder().decode(fs.readFile(descriptor));
-      expect(contents).toBe("[object Object]1,2,3");
+      expect(contents).toBe("5true[object Object]1,2,3");
     });
+
+    it.each<[string, unknown]>([
+      ["object without type", {}],
+      ["array", [1, 2]],
+      ["null", null],
+      ["undefined", undefined],
+      ["symbol", Symbol()],
+      ["command with not convertible size", { type: "seek", size: BigInt(1) }],
+    ])(
+      "should throw TypeError and leave file unmodified when chunk is %s",
+      async (_, chunk) => {
+        await expect(
+          sink.write(chunk as FileSystemWriteChunkType)
+        ).rejects.toThrow(TypeError);
+        await expect(sink.close()).rejects.toThrow(TypeError);
+        expect(new Uint8Array(fs.readFile(descriptor))).toEqual(
+          new Uint8Array(10)
+        );
+      }
+    );
 
     it("should throw 'NotAllowedError' DOMException when permission is not 'granted'", async () => {
       permissionsManager.setState(descriptor.fullPath, "readwrite", "prompt");
@@ -182,6 +206,13 @@ describe("WritableFileStreamSink class", () => {
         expect(e).toBeInstanceOf(DOMException);
         expect((e as DOMException).name).toBe("NotAllowedError");
       }
+    });
+
+    it("should convert chunk before checking permission", async () => {
+      permissionsManager.setState(descriptor.fullPath, "readwrite", "prompt");
+      await expect(sink.write({} as FileSystemWriteChunkType)).rejects.toThrow(
+        TypeError
+      );
     });
 
     it("should throw 'QuotaExceededError` DOMException when there is not enough space on disk", async () => {
@@ -200,14 +231,6 @@ describe("WritableFileStreamSink class", () => {
     ])(
       "should leave data, size and cursor unmodified after failed %s",
       async (_, chunk) => {
-        const temporaryFile = new SyncAccessHandleFactory(
-          fs
-        ).createTemporaryFile(descriptor, true);
-        const sink = new WritableFileStreamSink(
-          temporaryFile,
-          descriptor,
-          permissionsManager
-        );
         await sink.write(new Uint8Array([1, 2]));
         await expect(sink.write(chunk)).rejects.toMatchObject({
           name: "QuotaExceededError",
@@ -296,9 +319,9 @@ describe("WritableFileStreamSink class", () => {
   });
 
   describe("close() method", () => {
-    it("should call close() and flush() methods on sync access handle", async () => {
-      const closeSpy = vi.spyOn(syncAccessHandle, "close");
-      const flushSpy = vi.spyOn(syncAccessHandle, "flush");
+    it("should call close() and flush() methods on temporary file", async () => {
+      const closeSpy = vi.spyOn(temporaryFile, "close");
+      const flushSpy = vi.spyOn(temporaryFile, "flush");
       await sink.close();
       expect(closeSpy).toHaveBeenCalled();
       expect(flushSpy).toHaveBeenCalled();

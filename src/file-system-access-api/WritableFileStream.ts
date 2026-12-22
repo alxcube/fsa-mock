@@ -1,3 +1,4 @@
+import { convertWriteChunk } from "./convertWriteChunk";
 import { toUnsignedLongLong } from "../utils";
 
 /**
@@ -27,9 +28,11 @@ export class WritableFileStream
    * {@inheritDoc}
    */
   async write(data: FileSystemWriteChunkType): Promise<void> {
+    // Invalid chunk is rejected before it is queued, so the stream stays usable.
+    const chunk = convertWriteChunk(data);
     const writer = this.getWriter();
     // Writer is released as soon as the chunk is queued, so operations may be called without awaiting previous ones.
-    const result = writer.write(data);
+    const result = writer.write(chunk);
     writer.releaseLock();
     return result;
   }

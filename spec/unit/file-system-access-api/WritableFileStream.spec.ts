@@ -4,7 +4,7 @@ import {
   WritableFileStreamSink,
   FileDescriptor,
   FileSystem,
-  SyncAccessHandle,
+  TemporaryFile,
   PermissionsManager,
   DefaultPermissionsProvider,
   Permission,
@@ -16,7 +16,7 @@ import {
 describe("WritableFileStream class", () => {
   let stream: WritableFileStream;
   let sink: WritableFileStreamSink;
-  let syncAccessHandle: SyncAccessHandle;
+  let temporaryFile: TemporaryFile;
   let fs: FileSystem;
   let permissionsManager: PermissionsManager;
   let descriptor: FileDescriptor;
@@ -36,9 +36,9 @@ describe("WritableFileStream class", () => {
     );
     permissionsManager = new PermissionsManager(fs, permissionsProvider);
     descriptor = fs.createFile(filePath);
-    syncAccessHandle = new SyncAccessHandle(descriptor, fs, true);
+    temporaryFile = new TemporaryFile(descriptor, fs, true);
     sink = new WritableFileStreamSink(
-      syncAccessHandle,
+      temporaryFile,
       descriptor,
       permissionsManager
     );
@@ -145,6 +145,88 @@ describe("WritableFileStream class", () => {
         bytes.fill(0);
         await stream.close();
         expect(getTextContents()).toBe("ORIGinal");
+      });
+    });
+
+    describe("chunk conversion", () => {
+      const createSharedView = () =>
+        new Uint8Array(
+          new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true })
+            .buffer,
+          0,
+          3
+        );
+
+      it.each<[string, () => unknown]>([
+        ["object without type", () => ({})],
+        ["array", () => [1, 2]],
+        ["null", () => null],
+        ["undefined", () => undefined],
+        ["function", () => () => {}],
+        ["String object", () => new String("a")],
+        ["symbol", () => Symbol()],
+        ["command of unknown type", () => ({ type: "bogus" })],
+        ["command with symbol", () => ({ type: "write", data: Symbol() })],
+        ["command with BigInt", () => ({ type: "seek", position: BigInt(1) })],
+        ["view of shared memory", createSharedView],
+        [
+          "command with view of shared memory",
+          () => ({ type: "write", data: createSharedView() }),
+        ],
+      ])(
+        "should reject with TypeError and stay usable when chunk is %s",
+        async (_, createChunk) => {
+          await stream.truncate(0);
+          await expect(
+            stream.write(createChunk() as FileSystemWriteChunkType)
+          ).rejects.toThrow(TypeError);
+          await stream.write("z");
+          await stream.close();
+          expect(getTextContents()).toBe("z");
+        }
+      );
+
+      it("should write chunks convertible to string or to command", async () => {
+        const chunks = [
+          5,
+          true,
+          BigInt(7),
+          { type: "write", data: {} },
+          { type: "write", data: [1, 2] },
+          Object.create({ type: "write", data: "p" }),
+        ];
+        await stream.truncate(0);
+        for (const chunk of chunks) {
+          await stream.write(chunk as FileSystemWriteChunkType);
+        }
+        await stream.close();
+        expect(getTextContents()).toBe("5true7[object Object]1,2p");
+      });
+
+      it("should error the stream when required member of command is missing", async () => {
+        await expect(stream.write({ type: "seek" })).rejects.toThrow(TypeError);
+        await expect(stream.write("z")).rejects.toThrow(TypeError);
+        await expect(stream.close()).rejects.toThrow(TypeError);
+        expect(getTextContents()).toBe("original");
+      });
+
+      it("should reject invalid chunks written by writer and pipeTo()", async () => {
+        const writer = stream.getWriter();
+        writer.closed.catch(() => {});
+        await expect(
+          writer.write({} as FileSystemWriteChunkType)
+        ).rejects.toThrow(TypeError);
+
+        const source = new ReadableStream({
+          start(controller) {
+            controller.enqueue([1, 2]);
+            controller.close();
+          },
+        });
+        await expect(source.pipeTo(factory.create(descriptor))).rejects.toThrow(
+          TypeError
+        );
+        expect(getTextContents()).toBe("original");
       });
     });
 
