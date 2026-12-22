@@ -1,7 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { mergeConfig } from "vite";
 import { defineConfig } from "vitest/config";
-import { webdriverio } from "@vitest/browser-webdriverio";
+import { playwright } from "@vitest/browser-playwright";
 import viteConfig from "./vite.config.ts";
 
 export default mergeConfig(
@@ -12,8 +12,9 @@ export default mergeConfig(
       root: fileURLToPath(new URL("./", import.meta.url)),
       browser: {
         enabled: true,
-        provider: webdriverio(),
-        instances: [{ browser: "chrome" }],
+        // Uses installed Google Chrome, so there is no need to download a browser.
+        provider: playwright({ launchOptions: { channel: "chrome" } }),
+        instances: [{ browser: "chromium" }],
       },
     },
   })
