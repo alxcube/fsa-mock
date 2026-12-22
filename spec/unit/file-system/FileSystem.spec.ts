@@ -172,6 +172,70 @@ describe("FileSystem class", () => {
     });
   });
 
+  describe("createFile() method inside of a file", () => {
+    it.each(["file/child", "file/nested/child"])(
+      "should throw TypeError and create nothing when path is '%s'",
+      (path) => {
+        const descriptor = fs.createFile("file", { size: 1 });
+        expect(() => fs.createFile(path)).toThrow(TypeError);
+        expect(() => fs.getFileDescriptor(path, { create: true })).toThrow(
+          TypeError
+        );
+        expect(fs.getDescendantPaths("")).toEqual(["file"]);
+        expect(fs.getDescriptor("file")).toBe(descriptor);
+        expect(fs.getUsedDiskSpace()).toBe(1);
+      }
+    );
+  });
+
+  describe("paths normalization", () => {
+    const variants = ["/d/f", "d/f", "d//f", "d\\f", "\\d\\f\\", "./x/../d/f/"];
+
+    it.each(variants)("should find entries created at '%s'", (created) => {
+      const file = fs.createFile(created, { size: 3 });
+      expect(file.fullPath).toBe("d/f");
+      expect(fs.isValidDescriptor(file)).toBe(true);
+      expect(fs.getDescendantPaths("")).toEqual(["d", "d/f"]);
+      for (const path of variants) {
+        expect(fs.exists(path)).toBe(true);
+        expect(fs.isFile(path)).toBe(true);
+        expect(fs.getDescriptor(path)).toBe(file);
+        expect(fs.getFileDescriptor(path)).toBe(file);
+        expect(fs.getFileSize(path)).toBe(3);
+        expect(() => fs.createFile(path)).toThrow(TypeError);
+        expect(() => fs.makeDirectory(path)).toThrow(TypeError);
+      }
+    });
+
+    it.each(["d", "d/", "/d", "\\d\\"])(
+      "should create and find directory at '%s'",
+      (path) => {
+        const directory = fs.makeDirectory(path);
+        expect(directory.fullPath).toBe("d");
+        fs.createFile("d/f");
+        expect(fs.isDirectory(path)).toBe(true);
+        expect(fs.getDirectoryDescriptor(path)).toBe(directory);
+        expect(fs.getChildPaths(path)).toEqual(["d/f"]);
+        expect(fs.getDescendantPaths(path)).toEqual(["d/f"]);
+        expect(fs.getChildEntries(path)).toEqual([
+          ["d/f", fs.getDescriptor("d/f")],
+        ]);
+        fs.remove(path, { recursive: true });
+        expect(fs.getDescendantPaths("")).toEqual([]);
+        expect(fs.getUsedDiskSpace()).toBe(0);
+      }
+    );
+
+    it.each(["/", "\\", ".", ".."])("should treat '%s' as root", (path) => {
+      fs.createFile("f");
+      expect(fs.getDirectoryDescriptor(path)).toBe(fs.getDescriptor(""));
+      expect(fs.getChildPaths(path)).toEqual(["f"]);
+      expect(() => fs.remove(path, { recursive: true })).toThrow(TypeError);
+      expect(() => fs.makeDirectory(path)).toThrow(TypeError);
+      expect(() => fs.createFile(path)).toThrow(TypeError);
+    });
+  });
+
   describe("getFileDescriptor() method", () => {
     it("should return file descriptor by given path", () => {
       const path = "file.txt";

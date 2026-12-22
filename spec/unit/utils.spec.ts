@@ -10,6 +10,7 @@ import {
   dirname,
   isChildPath,
   isSubPath,
+  normalizePath,
   pathSegments,
   relativePath,
 } from "../../src";
@@ -30,6 +31,26 @@ describe("Utility functions", () => {
       expect(segments.length).toBe(3);
       expect(segments[0]).toBe("path");
       expect(segments[2]).toBe("file.txt");
+    });
+  });
+
+  describe("normalizePath() function", () => {
+    it.each([
+      ["", ""],
+      ["/", ""],
+      ["\\", ""],
+      ["path/to/file", "path/to/file"],
+      ["/path/to/file", "path/to/file"],
+      ["path/to/dir//", "path/to/dir"],
+      ["path//to///file", "path/to/file"],
+      ["\\path\\to/file\\", "path/to/file"],
+      ["./path/./to/file/.", "path/to/file"],
+      ["path/from/../to/file", "path/to/file"],
+      ["path/..", ""],
+      ["../../path", "path"],
+      ["path/.hidden/..dots/...", "path/.hidden/..dots/..."],
+    ])("should normalize '%s' to '%s'", (path, expected) => {
+      expect(normalizePath(path)).toBe(expected);
     });
   });
 

@@ -8,6 +8,25 @@ export function pathSegments(path: string): string[] {
 }
 
 /**
+ * Returns path in the form used by FileSystem: segments are joined by single slashes, without leading and trailing ones.
+ * Backslashes are treated as slashes. "." and ".." segments are resolved, and ".." at the root stays at the root, as in
+ * POSIX. So all paths, which point to the same entry, are normalized to the same string.
+ *
+ * @param path
+ */
+export function normalizePath(path: string): string {
+  const normalized: string[] = [];
+  for (const segment of pathSegments(path)) {
+    if (segment === "..") {
+      normalized.pop();
+    } else if (segment !== ".") {
+      normalized.push(segment);
+    }
+  }
+  return normalized.join("/");
+}
+
+/**
  * Returns base name of path string.
  *
  * @param path

@@ -223,6 +223,27 @@ describe("PermissionsManager class", () => {
     });
   });
 
+  describe("paths normalization", () => {
+    it("should use the same permission for all forms of path", async () => {
+      manager.setState("/path//to\\file.txt/", "read", "granted");
+      expect(manager.getState(path, "read")).toBe("granted");
+      expect(manager.getStatus("\\path/to/file.txt", "read").state).toBe(
+        "granted"
+      );
+      expect(manager.hasPath("/path/to/")).toBe(true);
+    });
+
+    it("should pass normalized path to providers", async () => {
+      const initial = vi.spyOn(permissionsProvider, "initial");
+      const prompt = vi.fn(() => "granted" as const);
+      manager.setPromptPermissionProvider(prompt);
+      await manager.requestPermission("/path/to/file.txt", "read");
+      expect(initial).toHaveBeenCalledWith(fs, path);
+      expect(prompt).toHaveBeenCalledWith("read", fs, path);
+      expect(manager.getState(path, "read")).toBe("granted");
+    });
+  });
+
   describe("duplicate() method", () => {
     it("should copy permissions from one path to another", () => {
       const descriptor2 = fs.createFile("path/to/another/file.txt");

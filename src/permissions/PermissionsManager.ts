@@ -1,7 +1,7 @@
 import { Permission } from "./Permission";
 import type { FileSystem } from "../file-system";
 import { FileSystemPermissionStatus } from "./FileSystemPermissionStatus";
-import { dirname } from "../utils";
+import { dirname, normalizePath } from "../utils";
 import type {
   PermissionsProvider,
   PromptPermissionProvider,
@@ -12,7 +12,7 @@ import type {
  */
 export class PermissionsManager {
   /**
-   * Permissions storage. Keys are paths in file system and values are Permission objects.
+   * Permissions storage. Keys are normalized paths in file system and values are Permission objects.
    * @private
    */
   private permissions: Map<string, Permission>;
@@ -115,7 +115,7 @@ export class PermissionsManager {
     this.ensureIsValidMode(mode);
     const permission = this.getPermission(path);
     if (permission.get(mode) == "prompt") {
-      const state = await this.promptPermission(path, mode);
+      const state = await this.promptPermission(normalizePath(path), mode);
       permission.set(mode, state);
       return state;
     }
@@ -139,13 +139,13 @@ export class PermissionsManager {
    */
   private getPermission(path: string): Permission {
     this.ensureIsValidPath(path);
-    return this.findOrCreatePermission(path);
+    return this.findOrCreatePermission(normalizePath(path));
   }
 
   /**
    * Returns Permission from permissions storage or new permission.
    *
-   * @param path
+   * @param path Normalized path.
    * @private
    */
   private findOrCreatePermission(path: string): Permission {

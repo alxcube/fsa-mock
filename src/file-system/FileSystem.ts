@@ -1,4 +1,4 @@
-import { dirname, isChildPath, isSubPath, toUint8Array } from "../utils";
+import { dirname, normalizePath, toUint8Array } from "../utils";
 import { throwNotFoundError, throwTypeMismatchError } from "../errorHelpers";
 
 /**
@@ -11,7 +11,7 @@ export interface DirectoryDescriptor {
   type: "dir";
 
   /**
-   * Directory full path.
+   * Directory full path in normalized form.
    */
   fullPath: string;
 }
@@ -26,7 +26,7 @@ export interface FileDescriptor {
   type: "file";
 
   /**
-   * File full path.
+   * File full path in normalized form.
    */
   fullPath: string;
 
@@ -47,12 +47,13 @@ export interface FileDescriptor {
 export type FileSystemEntryDescriptor = FileDescriptor | DirectoryDescriptor;
 
 /**
- * File system model class.
+ * File system model class. All methods accept paths in any form, supported by normalizePath() function. Descriptors and
+ * returned paths are always normalized.
  */
 export class FileSystem {
   /**
-   * Registry of file system entries -- directories and files. Keys are full paths to entry, values are directory
-   * or file descriptors.
+   * Registry of file system entries -- directories and files. Keys are normalized full paths to entry, values
+   * are directory or file descriptors.
    * @private
    */
   private registry: Map<string, DirectoryDescriptor | FileDescriptor>;
@@ -82,7 +83,7 @@ export class FileSystem {
    * @param path
    */
   exists(path: string): boolean {
-    return this.registry.has(path);
+    return this.getDescriptor(path) !== undefined;
   }
 
   /**
@@ -91,11 +92,7 @@ export class FileSystem {
    * @param path
    */
   isDirectory(path: string): boolean {
-    const descriptor = this.registry.get(path);
-    if (!descriptor) {
-      return false;
-    }
-    return descriptor.type === "dir";
+    return this.getDescriptor(path)?.type === "dir";
   }
 
   /**
@@ -104,11 +101,7 @@ export class FileSystem {
    * @param path
    */
   isFile(path: string): boolean {
-    const descriptor = this.registry.get(path);
-    if (!descriptor) {
-      return false;
-    }
-    return descriptor.type === "file";
+    return this.getDescriptor(path)?.type === "file";
   }
 
   /**
@@ -124,6 +117,7 @@ export class FileSystem {
     path: string,
     options: { recursive?: boolean } = {}
   ): DirectoryDescriptor {
+    path = normalizePath(path);
     if (this.exists(path)) {
       throw new TypeError(`"${path}" already exist.`);
     }
@@ -173,7 +167,7 @@ export class FileSystem {
   ): DirectoryDescriptor | undefined {
     if (this.exists(path)) {
       if (this.isDirectory(path)) {
-        return this.registry.get(path) as DirectoryDescriptor;
+        return this.getDescriptor(path) as DirectoryDescriptor;
       } else {
         throwTypeMismatchError(`"${path}" is not directory.`);
       }
@@ -187,18 +181,22 @@ export class FileSystem {
    * Creates file at given path and returns its descriptor. By default, file size is 0 bytes. If 'size' option is set,
    * the file of given size is created, filled by zeroes.
    * If file parent path doesn't exist, it is created recursively.
-   * Throws TypeError if given path already exists.
+   * Throws TypeError if given path already exists or contains file path.
    * Throws RangeError if given file size is larger than free disk space.
    *
    * @param path
    * @param options
    */
   createFile(path: string, options: { size?: number } = {}): FileDescriptor {
+    path = normalizePath(path);
     if (this.exists(path)) {
       throw new TypeError(`"${path}" already exists.`);
     }
     const dirName = dirname(path);
-    if (dirName !== null && dirName.length && !this.exists(dirName)) {
+    if (dirName !== null && !this.isDirectory(dirName)) {
+      if (this.exists(dirName)) {
+        throw new TypeError(`"${dirName}" is not directory path.`);
+      }
       this.makeDirectory(dirName, { recursive: true });
     }
     const { size = 0 } = options;
@@ -226,7 +224,7 @@ export class FileSystem {
   ): FileDescriptor | undefined {
     if (this.exists(path)) {
       if (this.isFile(path)) {
-        return this.registry.get(path) as FileDescriptor;
+        return this.getDescriptor(path) as FileDescriptor;
       }
       throwTypeMismatchError(`"${path}" is not a file.`);
     }
@@ -295,12 +293,13 @@ export class FileSystem {
    * Removes file system entry by its path.
    * Throws 'InvalidModificationError' if given directory path has descendant paths, unless 'recursive' option is set
    * to true.
-   * Throws TypeError if path is root path (empty string).
+   * Throws TypeError if path is root path.
    *
    * @param path
    * @param options
    */
   remove(path: string, options: { recursive?: boolean } = {}) {
+    path = normalizePath(path);
     if (!path.length) {
       throw new TypeError("Root entry is not removable.");
     }
@@ -333,7 +332,7 @@ export class FileSystem {
    * @param path
    */
   getDescriptor(path: string): FileSystemEntryDescriptor | undefined {
-    return this.registry.get(path);
+    return this.registry.get(normalizePath(path));
   }
 
   /**
@@ -342,11 +341,10 @@ export class FileSystem {
    * @param path
    */
   getDescendantPaths(path: string): string[] {
-    const allPaths = Array.from(this.registry.keys());
-    if (!path.length) {
-      return allPaths.filter((p) => p !== "");
-    }
-    return allPaths.filter((p) => isSubPath(p, path));
+    const prefix = this.getDescendantsPrefix(path);
+    return Array.from(this.registry.keys()).filter(
+      (p) => p !== "" && p.startsWith(prefix)
+    );
   }
 
   /**
@@ -355,8 +353,9 @@ export class FileSystem {
    * @param path
    */
   getChildPaths(path: string): string[] {
-    return Array.from(this.registry.keys()).filter(
-      (p) => p !== "" && isChildPath(p, path)
+    const { length } = this.getDescendantsPrefix(path);
+    return this.getDescendantPaths(path).filter(
+      (p) => p.indexOf("/", length) < 0
     );
   }
 
@@ -448,6 +447,17 @@ export class FileSystem {
     this.disk.clear();
     this.registry.clear();
     this.registry.set("", { type: "dir", fullPath: "" });
+  }
+
+  /**
+   * Returns string, which paths of all descendants of given path start with.
+   *
+   * @param path
+   * @private
+   */
+  private getDescendantsPrefix(path: string): string {
+    const normalizedPath = normalizePath(path);
+    return normalizedPath && `${normalizedPath}/`;
   }
 
   /**

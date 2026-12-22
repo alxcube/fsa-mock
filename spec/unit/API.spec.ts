@@ -207,6 +207,21 @@ describe("API class", () => {
       });
     });
 
+    describe("paths normalization", () => {
+      it("should be the same in all helpers", () => {
+        mock.install();
+        mock.makeDir("/d/");
+        mock.createFile("\\d\\f", new Uint8Array([1]));
+        expect(mock.isDir("d")).toBe(true);
+        expect(mock.isFile("d/f")).toBe(true);
+        expect(mock.exists("//d//f")).toBe(true);
+        expect(mock.contents("/d/f")?.byteLength).toBe(1);
+
+        mock.setPermission("/d/f", "readwrite", "granted");
+        expect(mock.pm().getState("d/f", "readwrite")).toBe("granted");
+      });
+    });
+
     describe("onPromptPermission() method", () => {
       it("should set PromptPermissionProvider on PermissionsManager", async () => {
         mock.install();

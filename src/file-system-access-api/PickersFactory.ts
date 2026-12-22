@@ -9,7 +9,7 @@ import {
 import type { FileHandle } from "./FileHandle.ts";
 import type { DirectoryHandleFactory } from "./DirectoryHandleFactory.ts";
 import type { FileHandleFactory } from "./FileHandleFactory.ts";
-import { dirname } from "../utils.ts";
+import { dirname, normalizePath } from "../utils.ts";
 
 /**
  * Directory picker value provider.
@@ -19,7 +19,6 @@ export interface DirectoryPickerProvider {
    * Callback which should return full directory path to emulate user selection of given directory.
    * To emulate user dialog abortion, return undefined from callback.
    * Returned path must exist in file system and be directory (not file) path.
-   * Path shouldn't start with slash or backslash.
    * All options that were passed to showDirectoryFilePicker() function will be passed to callback via second argument.
    *
    * @param fs
@@ -59,7 +58,7 @@ export interface SaveFilePickerProvider {
    * Callback which should return full file path to emulate user selection of given file.
    * To emulate user dialog abortion, return undefined from callback.
    * If returned file path doesn't  exist, it will be created.
-   * Returned path shouldn't start with slash or backslash, and must be a file (not directory) path.
+   * Returned path must be a file (not directory) path.
    * All options passed to showSaveFilePicker() function will be passed to callback via second argument.
    *
    * @param fs
@@ -200,7 +199,7 @@ export class PickersFactory {
     if (!this.fileSystem.isDirectory(path)) {
       throwTypeMismatchError();
     }
-    return path;
+    return normalizePath(path);
   }
 
   /**
@@ -232,11 +231,15 @@ export class PickersFactory {
     const { multiple = false } = options;
     const openFilePickerProvider =
       this.openFilePickerProvider || (() => undefined);
-    const paths = await openFilePickerProvider(this.fileSystem, options);
+    const selectedPaths = await openFilePickerProvider(
+      this.fileSystem,
+      options
+    );
 
-    if (!paths || !paths.length) {
+    if (!selectedPaths || !selectedPaths.length) {
       throwAbortError();
     }
+    const paths = selectedPaths.map(normalizePath);
     if (!multiple) {
       paths.splice(1);
     }
@@ -295,6 +298,6 @@ export class PickersFactory {
     if (this.fileSystem.exists(path) && !this.fileSystem.isFile(path)) {
       throwTypeMismatchError();
     }
-    return path;
+    return normalizePath(path);
   }
 }
