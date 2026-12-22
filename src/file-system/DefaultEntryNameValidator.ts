@@ -7,11 +7,23 @@ import type { EntryNameValidator } from "./EntryNameValidator.ts";
  */
 export class DefaultEntryNameValidator implements EntryNameValidator {
   /**
+   * Regular Expression for invalid characters check.
+   * @private
+   */
+  private readonly invalidCharsRegex: RegExp;
+
+  /**
    * DefaultEntryNameValidator constructor.
    *
    * @param invalidCharsRegex Regular Expression for invalid characters check
    */
-  constructor(private invalidCharsRegex = /[\\/:*?"<>|]/) {}
+  constructor(invalidCharsRegex = /[\\/:*?"<>|]/) {
+    // With "g" and "y" flags result of test() depends on previous call, so the copy without them is used.
+    this.invalidCharsRegex = new RegExp(
+      invalidCharsRegex.source,
+      invalidCharsRegex.flags.replace(/[gy]/g, "")
+    );
+  }
 
   /**
    * {@inheritDoc}
