@@ -131,6 +131,50 @@ describe("API class", () => {
         const fileContent = new Uint8Array(mock.fs().readFile(descriptor));
         expect(fileContent).toEqual(content);
       });
+
+      it("should store only bytes covered by given view", () => {
+        mock.install();
+        const bytes = new Uint8Array([1, 2, 3, 4, 5]);
+        mock.createFile("typed", bytes.subarray(1, 3));
+        mock.createFile("view", new DataView(bytes.buffer, 3, 2));
+        expect(new Uint8Array(mock.contents("typed")!)).toEqual(
+          new Uint8Array([2, 3])
+        );
+        expect(new Uint8Array(mock.contents("view")!)).toEqual(
+          new Uint8Array([4, 5])
+        );
+      });
+
+      it("should not leave file when there is not enough space for its content", () => {
+        mock.install({ diskSize: 2 });
+        const content = new Uint8Array(3);
+        expect(() => mock.createFile("file", content)).toThrow(RangeError);
+        expect(mock.exists("file")).toBe(false);
+        mock.createFile("file", content.subarray(1));
+        expect(mock.fs().getFileSize("file")).toBe(2);
+      });
+
+      it("should keep existing file when it can't be created again", () => {
+        mock.install({ diskSize: 2 });
+        mock.createFile("file", new Uint8Array([1, 2]));
+        expect(() => mock.createFile("file", new Uint8Array(3))).toThrow(
+          TypeError
+        );
+        expect(mock.fs().getFileSize("file")).toBe(2);
+      });
+
+      it("should store copy of given content", () => {
+        mock.install();
+        const bytes = new Uint8Array([1, 2, 3]);
+        mock.createFile("typed", bytes);
+        mock.createFile("buffer", bytes.buffer);
+        bytes.fill(255);
+        for (const path of ["typed", "buffer"]) {
+          expect(new Uint8Array(mock.contents(path)!)).toEqual(
+            new Uint8Array([1, 2, 3])
+          );
+        }
+      });
     });
 
     describe("contents() method", () => {
@@ -143,6 +187,15 @@ describe("API class", () => {
         const contents = mock.contents(path);
         const decodedContents = new TextDecoder().decode(contents);
         expect(decodedContents).toBe(text);
+      });
+
+      it("should return copy of file contents", () => {
+        mock.install();
+        mock.createFile("file", new Uint8Array([1, 2, 3]));
+        new Uint8Array(mock.contents("file")!).fill(255);
+        expect(new Uint8Array(mock.contents("file")!)).toEqual(
+          new Uint8Array([1, 2, 3])
+        );
       });
 
       it("should return undefined if file doesn't exist or given path is directory path", () => {

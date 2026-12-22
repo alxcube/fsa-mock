@@ -120,6 +120,7 @@ export class API {
 
   /**
    * Helper method for file creation in file system. Creates empty file of 0 bytes size, unless 'contents' argument is set.
+   * If there is not enough disk space for contents, RangeError is thrown and the file is not created.
    *
    * @param path
    * @param contents
@@ -127,13 +128,17 @@ export class API {
   createFile(path: string, contents?: BufferSource): void {
     const descriptor = this.fs().createFile(path);
     if (contents) {
-      const buffer = "buffer" in contents ? contents.buffer : contents;
-      this.fs().writeFile(descriptor, buffer);
+      try {
+        this.fs().writeFile(descriptor, contents);
+      } catch (e) {
+        this.fs().remove(path);
+        throw e;
+      }
     }
   }
 
   /**
-   * Returns file contents ArrayBuffer if it exists at given path.
+   * Returns copy of file contents as ArrayBuffer if it exists at given path.
    *
    * @param path
    */

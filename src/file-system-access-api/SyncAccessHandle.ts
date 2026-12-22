@@ -1,16 +1,11 @@
 import type { FileSystem, FileDescriptor } from "../file-system";
-import { appendNullBytes, concatArrayBuffers, copyArrayBuffer } from "../utils";
+import { enforceUnsignedLongLong, toUint8Array } from "../utils";
+import { resizeContents, writeToContents } from "./fileContents";
 
 /**
- * SyncAccessHandle mock. Also used in WritableFileStreamSink.
+ * SyncAccessHandle mock.
  */
 export class SyncAccessHandle {
-  /**
-   * Temp file data.
-   * @private
-   */
-  private tempFile: ArrayBuffer;
-
   /**
    * Handle state.
    * @private
@@ -28,22 +23,13 @@ export class SyncAccessHandle {
    *
    * @param fileDescriptor
    * @param fileSystem
-   * @param keepContent Flag to copy existing file content in temp file.
    */
   constructor(
     private fileDescriptor: FileDescriptor,
-    private fileSystem: FileSystem,
-    keepContent = false
+    private fileSystem: FileSystem
   ) {
     this.state = "open";
-    this.tempFile = new ArrayBuffer(keepContent ? this.fileDescriptor.size : 0);
     this.cursor = 0;
-    if (keepContent) {
-      copyArrayBuffer(
-        this.fileSystem.readFile(this.fileDescriptor),
-        this.tempFile
-      );
-    }
   }
 
   /**
@@ -58,11 +44,11 @@ export class SyncAccessHandle {
   }
 
   /**
-   * Persists any changes made to the file associated with the handle via the write() method to disk.
+   * Persists any changes made to the file associated with the handle via the write() method to disk. The write() and
+   * truncate() methods change the file directly, so there is nothing left to persist in virtual file system.
    */
   flush() {
     this.ensureNotClosed();
-    this.fileSystem.writeFile(this.fileDescriptor, this.tempFile);
   }
 
   /**
@@ -70,7 +56,7 @@ export class SyncAccessHandle {
    */
   getSize(): number {
     this.ensureNotClosed();
-    return this.tempFile.byteLength;
+    return this.fileDescriptor.size;
   }
 
   /**
@@ -83,27 +69,23 @@ export class SyncAccessHandle {
     buffer: ArrayBuffer | ArrayBufferView,
     options: { at?: number } = {}
   ): number {
+    const at = this.convertOffset(options.at);
     this.ensureNotClosed();
-    const { at: readStart = this.cursor } = options;
+    const readStart = at ?? this.cursor;
     const fileSize = this.getSize();
-    if (readStart < 0) {
-      throw new TypeError("Negative reading offset is not supported");
-    }
-    if (readStart > this.getSize()) {
-      this.cursor = this.getSize();
+    if (readStart > fileSize) {
+      this.cursor = fileSize;
       return 0;
     }
-    const targetBuffer = "buffer" in buffer ? buffer.buffer : buffer;
-    let readEnd = readStart + targetBuffer.byteLength;
-    if (readEnd > fileSize) {
-      readEnd = fileSize;
-    }
-    const readBytes = copyArrayBuffer(this.tempFile, targetBuffer, {
-      sourceStartOffset: readStart,
-      sourceEndOffset: readEnd,
-    });
-    this.cursor = readStart + readBytes;
-    return readBytes;
+    const target = toUint8Array(buffer);
+    const bytes = this.fileSystem.readFile(
+      this.fileDescriptor,
+      readStart,
+      readStart + target.byteLength
+    );
+    target.set(new Uint8Array(bytes));
+    this.cursor = readStart + bytes.byteLength;
+    return bytes.byteLength;
   }
 
   /**
@@ -112,24 +94,18 @@ export class SyncAccessHandle {
    * @param bytesLength
    */
   truncate(bytesLength: number) {
+    const newSize = enforceUnsignedLongLong(bytesLength);
     this.ensureNotClosed();
-    if (bytesLength < 0) {
-      throw new TypeError("Negative file size is not supported");
+    if (newSize !== this.getSize()) {
+      const contents = resizeContents(
+        this.fileSystem.readFile(this.fileDescriptor),
+        newSize,
+        this.fileSystem.getAvailableSpace(this.fileDescriptor)
+      );
+      this.fileSystem.writeFile(this.fileDescriptor, contents);
     }
-    this.ensureHasFreeMemory(bytesLength);
-    const oldSize = this.getSize();
-    if (bytesLength > oldSize) {
-      this.tempFile = appendNullBytes(this.tempFile, bytesLength - oldSize);
-    } else {
-      const newTempData = new ArrayBuffer(bytesLength);
-      copyArrayBuffer(this.tempFile, newTempData, {
-        sourceStartOffset: 0,
-        sourceEndOffset: bytesLength,
-      });
-      this.tempFile = newTempData;
-    }
-    if (this.cursor > bytesLength) {
-      this.cursor = bytesLength;
+    if (this.cursor > newSize) {
+      this.cursor = newSize;
     }
   }
 
@@ -143,34 +119,28 @@ export class SyncAccessHandle {
     buffer: ArrayBuffer | ArrayBufferView,
     options: { at?: number } = {}
   ): number {
+    const at = this.convertOffset(options.at);
     this.ensureNotClosed();
-    const { at: writePosition = this.cursor } = options;
-    if (writePosition < 0) {
-      throw new TypeError("Negative writing offset is not supported");
-    }
-    const sourceBuffer = "buffer" in buffer ? buffer.buffer : buffer;
-    let fileContents = this.tempFile;
-    const oldSize = fileContents.byteLength;
-    const bufferSize = sourceBuffer.byteLength;
-    if (writePosition > oldSize) {
-      this.tempFile = appendNullBytes(this.tempFile, writePosition - oldSize);
-      fileContents = this.tempFile;
-    }
-    const fileContentsUint8 = new Uint8Array(fileContents);
-    const head = fileContentsUint8.slice(0, writePosition);
-    let tail = new Uint8Array(0);
-    if (writePosition + bufferSize < oldSize) {
-      const lastCount = oldSize - (writePosition + bufferSize);
-      tail = fileContentsUint8.slice(fileContentsUint8.byteLength - lastCount);
-    }
+    const writePosition = at ?? this.cursor;
+    const contents = writeToContents(
+      this.fileSystem.readFile(this.fileDescriptor),
+      buffer,
+      writePosition,
+      this.fileSystem.getAvailableSpace(this.fileDescriptor)
+    );
+    this.fileSystem.writeFile(this.fileDescriptor, contents);
+    this.cursor = writePosition + buffer.byteLength;
+    return buffer.byteLength;
+  }
 
-    const newSize = head.byteLength + bufferSize + tail.byteLength;
-    this.ensureHasFreeMemory(newSize);
-
-    this.tempFile = concatArrayBuffers([head, sourceBuffer, tail]);
-    this.cursor = writePosition + bufferSize;
-
-    return bufferSize;
+  /**
+   * Converts 'at' option to integer. Returns undefined if option is not set.
+   *
+   * @param at
+   * @private
+   */
+  private convertOffset(at: unknown): number | undefined {
+    return at === undefined ? undefined : enforceUnsignedLongLong(at);
   }
 
   /**
@@ -183,20 +153,6 @@ export class SyncAccessHandle {
         "FileSystemSyncAccessHandle is closed.",
         "InvalidStateError"
       );
-    }
-  }
-
-  /**
-   * Checks if there is enough free memory to contain given byteLength.
-   *
-   * @param byteLength
-   * @private
-   */
-  private ensureHasFreeMemory(byteLength: number) {
-    const oldFileSize = this.fileDescriptor.size;
-    const freeSpace = this.fileSystem.getFreeDiskSpace() + oldFileSize;
-    if (byteLength > freeSpace) {
-      throw new DOMException("Not enough free space", "QuotaExceededError");
     }
   }
 }

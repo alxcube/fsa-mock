@@ -1,6 +1,9 @@
-import type { SyncAccessHandle } from "./SyncAccessHandle";
 import type { FileDescriptor } from "../file-system";
+import type { TemporaryFile } from "./TemporaryFile";
 import type { PermissionsManager } from "../permissions";
+import { throwNotFoundError } from "../errorHelpers";
+import { toUint8Array } from "../utils";
+import { convertWriteChunk } from "./convertWriteChunk";
 
 /**
  * UnderlyingSink implementation for WritableFileStream class.
@@ -39,18 +42,18 @@ export class WritableFileStreamSink implements UnderlyingSink<FileSystemWriteChu
   /**
    * WritableFileStreamSink constructor.
    *
-   * @param syncAccessHandle
+   * @param temporaryFile
    * @param descriptor
    * @param permissionsManager
    */
   constructor(
-    private syncAccessHandle: SyncAccessHandle,
+    private temporaryFile: TemporaryFile,
     private descriptor: FileDescriptor,
     private permissionsManager: PermissionsManager
   ) {
     this.textEncoder = new TextEncoder();
     this.cursor = 0;
-    this.fileSize = this.syncAccessHandle.getSize();
+    this.fileSize = this.temporaryFile.getSize();
   }
 
   /**
@@ -61,25 +64,24 @@ export class WritableFileStreamSink implements UnderlyingSink<FileSystemWriteChu
   async write(chunk: FileSystemWriteChunkType): Promise<void> {
     this.ensureNotInErrorState();
     this.ensureNotClosed("Cannot write to a CLOSED writable stream");
-    this.ensureHasWritePermission();
 
     try {
       const writeParams = this.convertToWriteParams(chunk);
 
+      this.ensureFileExists();
+      this.ensureHasWritePermission();
       this.validateWriteCommand(writeParams);
 
       switch (writeParams.type) {
-        case "write": {
-          const position =
-            "position" in writeParams
-              ? this.prepareSeekPosition(writeParams.position)
-              : undefined;
-          return this.doWrite(writeParams.data, position);
-        }
+        case "write":
+          return await this.doWrite(
+            writeParams.data!,
+            writeParams.position ?? undefined
+          );
         case "seek":
-          return this.doSeek(this.prepareSeekPosition(writeParams.position));
+          return this.doSeek(writeParams.position!);
         case "truncate":
-          return this.doTruncate(this.prepareTruncateSize(writeParams.size));
+          return this.doTruncate(writeParams.size!);
       }
     } catch (e) {
       this.error = e;
@@ -92,13 +94,14 @@ export class WritableFileStreamSink implements UnderlyingSink<FileSystemWriteChu
    */
   async close(): Promise<void> {
     this.ensureNotClosed("Cannot close a CLOSED writable stream");
+    this.ensureFileExists();
     this.ensureHasWritePermission();
     if (this.error) {
       throw new TypeError("Cannot close a ERRORED writable stream");
     }
     this.isClosed = true;
-    this.syncAccessHandle.flush();
-    this.syncAccessHandle.close();
+    this.temporaryFile.flush();
+    this.temporaryFile.close();
   }
 
   /**
@@ -108,7 +111,7 @@ export class WritableFileStreamSink implements UnderlyingSink<FileSystemWriteChu
    * @param reason
    */
   async abort(reason: unknown): Promise<void> {
-    this.syncAccessHandle.close();
+    this.temporaryFile.close();
     this.error = reason;
   }
 
@@ -119,13 +122,14 @@ export class WritableFileStreamSink implements UnderlyingSink<FileSystemWriteChu
    * @private
    */
   private convertToWriteParams(chunk: FileSystemWriteChunkType): WriteParams {
-    if (chunk instanceof Blob || typeof chunk === "string") {
-      return { type: "write", data: chunk };
+    const converted = convertWriteChunk(chunk);
+    if (typeof converted === "object" && "type" in converted) {
+      // Blob has 'type' property too.
+      return converted instanceof Blob
+        ? { type: "write", data: converted }
+        : converted;
     }
-    if (typeof chunk === "object" && "type" in chunk) {
-      return chunk;
-    }
-    return { type: "write", data: chunk };
+    return { type: "write", data: converted };
   }
 
   /**
@@ -136,14 +140,14 @@ export class WritableFileStreamSink implements UnderlyingSink<FileSystemWriteChu
    * @private
    */
   private async doWrite(
-    data: BufferSource | Blob | string | unknown,
+    data: BufferSource | Blob | string,
     position = this.cursor
   ) {
-    const buffer = await this.convertToArrayBuffer(data);
-    if (buffer.byteLength + position > this.fileSize) {
-      this.doTruncate(buffer.byteLength + position);
+    const bytes = await this.convertToBytes(data);
+    if (bytes.byteLength + position > this.fileSize) {
+      this.doTruncate(bytes.byteLength + position);
     }
-    const bytesWritten = this.syncAccessHandle.write(buffer, { at: position });
+    const bytesWritten = this.temporaryFile.write(bytes, { at: position });
     this.cursor = position + bytesWritten;
   }
 
@@ -154,7 +158,7 @@ export class WritableFileStreamSink implements UnderlyingSink<FileSystemWriteChu
    * @private
    */
   private doTruncate(size: number) {
-    this.syncAccessHandle.truncate(size);
+    this.temporaryFile.truncate(size);
     if (size < this.cursor) {
       this.cursor = size;
     }
@@ -172,56 +176,31 @@ export class WritableFileStreamSink implements UnderlyingSink<FileSystemWriteChu
   }
 
   /**
-   * Returns ArrayBuffer of given data.
+   * Returns copy of bytes of given data.
    *
    * @param data
    * @private
    */
-  private async convertToArrayBuffer(
-    data: BufferSource | Blob | string | unknown
-  ): Promise<ArrayBuffer> {
+  private async convertToBytes(
+    data: BufferSource | Blob | string
+  ): Promise<Uint8Array> {
     if (data instanceof Blob) {
-      return data.arrayBuffer();
+      return new Uint8Array(await data.arrayBuffer());
     }
     if (typeof data === "string") {
-      return this.textEncoder.encode(data).buffer;
+      return this.textEncoder.encode(data);
     }
-    if (
-      typeof data === "object" &&
-      data !== null &&
-      "buffer" in data &&
-      data.buffer instanceof ArrayBuffer
-    ) {
-      return data.buffer;
-    }
-    if (data instanceof ArrayBuffer) {
-      return data;
-    }
-    return this.textEncoder.encode(String(data)).buffer;
+    return new Uint8Array(toUint8Array(data));
   }
 
   /**
-   * Casts argument to valid truncate() size argument.
-   *
-   * @param size
+   * Throws 'NotFoundError' DOMException if current file was removed.
    * @private
    */
-  private prepareTruncateSize(size: unknown): number {
-    const numSize = Number(size);
-    if (Number.isNaN(numSize)) {
-      return 0;
+  private ensureFileExists() {
+    if (!this.permissionsManager.hasPath(this.descriptor.fullPath)) {
+      throwNotFoundError();
     }
-    return Math.max(0, numSize);
-  }
-
-  /**
-   * Casts argument to valid seek() position argument.
-   *
-   * @param position
-   * @private
-   */
-  private prepareSeekPosition(position: unknown): number {
-    return this.prepareTruncateSize(position);
   }
 
   /**
@@ -230,8 +209,10 @@ export class WritableFileStreamSink implements UnderlyingSink<FileSystemWriteChu
    */
   private ensureHasWritePermission() {
     if (
-      this.permissionsManager.getStatus(this.descriptor.fullPath, "readwrite")
-        .state !== "granted"
+      this.permissionsManager.getState(
+        this.descriptor.fullPath,
+        "readwrite"
+      ) !== "granted"
     ) {
       throw new DOMException(
         "The request is not allowed by the user agent or the platform in the current context.",
@@ -241,7 +222,7 @@ export class WritableFileStreamSink implements UnderlyingSink<FileSystemWriteChu
   }
 
   /**
-   * Checks if given object is in valid WriteParams form.
+   * Checks if given command has the member it requires.
    *
    * @param command
    * @private
@@ -259,10 +240,6 @@ export class WritableFileStreamSink implements UnderlyingSink<FileSystemWriteChu
       if (command.position === undefined || command.position === null) {
         this.throwInvalidParams("seek", "position");
       }
-    } else {
-      throw new TypeError(
-        `Failed to execute 'write' on 'FileSystemWritableFileStream': Failed to read the 'type' property from 'WriteParams': The provided value '${command.type}' is not a valid enum value of type WriteCommandType.`
-      );
     }
   }
 

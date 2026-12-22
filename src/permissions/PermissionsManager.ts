@@ -37,6 +37,15 @@ export class PermissionsManager {
   }
 
   /**
+   * Checks if given path exists in file system, i.e. if its permissions can be managed.
+   *
+   * @param path
+   */
+  hasPath(path: string): boolean {
+    return this.fileSystem.exists(path);
+  }
+
+  /**
    * Returns FileSystemPermissionStatus object for given path and mode.
    *
    * @param path
@@ -191,7 +200,7 @@ export class PermissionsManager {
    * @private
    */
   private ensureIsValidPath(path: string) {
-    if (!this.fileSystem.exists(path)) {
+    if (!this.hasPath(path)) {
       throw new TypeError(`Path "${path}" doesn't exist in file system`);
     }
   }

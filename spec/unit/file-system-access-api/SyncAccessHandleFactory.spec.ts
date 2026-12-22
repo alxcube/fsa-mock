@@ -20,5 +20,11 @@ describe("SyncAccessHandleFactory class", () => {
       const instance = factory.create(descriptor);
       expect(instance).toBeInstanceOf(SyncAccessHandle);
     });
+
+    it("should keep file content", () => {
+      const descriptor = fileSystem.createFile("not-empty", { size: 3 });
+      expect(factory.create(descriptor).getSize()).toBe(3);
+      expect(fileSystem.getFileSize("not-empty")).toBe(3);
+    });
   });
 });
