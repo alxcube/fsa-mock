@@ -54,11 +54,12 @@ export class FileHandle extends Handle implements FileSystemFileHandle {
    * {@inheritDoc}
    */
   async getFile(): Promise<File> {
-    this.ensureFileExists();
+    this.locateFile();
     await this.ensureHasPermission();
-    const buffer = this.fileSystem.readFile(this.descriptor);
+    const descriptor = this.locateFile();
+    const buffer = this.fileSystem.readFile(descriptor);
     return new File([buffer], this.name, {
-      lastModified: this.descriptor.lastModified,
+      lastModified: descriptor.lastModified,
     });
   }
 
@@ -66,9 +67,9 @@ export class FileHandle extends Handle implements FileSystemFileHandle {
    * {@inheritDoc}
    */
   async createSyncAccessHandle(): Promise<SyncAccessHandle> {
-    this.ensureFileExists();
+    this.locateFile();
     await this.ensureHasPermission(true);
-    return this.syncAccessHandleFactory.create(this.descriptor);
+    return this.syncAccessHandleFactory.create(this.locateFile());
   }
 
   /**
@@ -77,21 +78,24 @@ export class FileHandle extends Handle implements FileSystemFileHandle {
   async createWritable(
     options?: FileSystemCreateWritableOptions
   ): Promise<FileSystemWritableFileStream> {
-    this.ensureFileExists();
+    this.locateFile();
     await this.ensureHasPermission(true);
     return this.writableFileStreamFactory.create(
-      this.descriptor,
+      this.locateFile(),
       options?.keepExistingData
     );
   }
 
   /**
-   * Checks if file of current handle exists and throws 'NotFoundError' DOMException if it doesn't.
+   * Returns descriptor of the file, which currently exists at the path of this handle. Throws 'NotFoundError'
+   * DOMException if there is no file or if the path is occupied by directory.
    * @private
    */
-  private ensureFileExists() {
-    if (!this.fileSystem.isFile(this.descriptor.fullPath)) {
+  private locateFile(): FileDescriptor {
+    const descriptor = this.fileSystem.getDescriptor(this.descriptor.fullPath);
+    if (descriptor?.type !== "file") {
       throwNotFoundError();
     }
+    return descriptor;
   }
 }

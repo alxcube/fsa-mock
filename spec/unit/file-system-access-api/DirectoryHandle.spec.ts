@@ -394,4 +394,230 @@ describe("DirectoryHandle class", () => {
       expect(await subdir1.resolve(textFile)).toEqual(["text.txt"]);
     });
   });
+
+  describe("location binding", () => {
+    const notFound = { name: "NotFoundError" };
+    let dir1: DirectoryHandle;
+
+    beforeEach(async () => {
+      dir1 = await handle.getDirectoryHandle("dir1");
+    });
+
+    it("should work with directory created again at the same path", async () => {
+      fs.remove("dir1", { recursive: true });
+      fs.createFile("dir1/new");
+      const file = await dir1.getFileHandle("new");
+      expect(await dir1.resolve(file)).toEqual(["new"]);
+      expect(
+        await dir1.isSameEntry(await handle.getDirectoryHandle("dir1"))
+      ).toBe(true);
+      await dir1.getDirectoryHandle("created", { create: true });
+      expect(fs.isDirectory("dir1/created")).toBe(true);
+      await dir1.removeEntry("new");
+      expect(fs.exists("dir1/new")).toBe(false);
+    });
+
+    it("should reject with NotFoundError when file exists at the path", async () => {
+      fs.remove("dir1", { recursive: true });
+      fs.createFile("dir1");
+      for (const result of [
+        dir1.getFileHandle("a"),
+        dir1.getFileHandle("a", { create: true }),
+        dir1.getDirectoryHandle("a"),
+        dir1.getDirectoryHandle("a", { create: true }),
+        dir1.removeEntry("a"),
+        dir1.keys().next(),
+        dir1.values().next(),
+        dir1.entries().next(),
+      ]) {
+        await expect(result).rejects.toMatchObject(notFound);
+      }
+      expect(fs.getChildPaths("dir1")).toEqual([]);
+    });
+
+    it("should not create directory again when it is removed while child is being created", async () => {
+      const results = [
+        dir1.getFileHandle("a", { create: true }),
+        dir1.getDirectoryHandle("b", { create: true }),
+        dir1.removeEntry("subdir1"),
+      ];
+      fs.remove("dir1", { recursive: true });
+      for (const result of results) {
+        await expect(result).rejects.toMatchObject(notFound);
+      }
+      expect(fs.exists("dir1")).toBe(false);
+    });
+
+    it("should resolve paths of removed entries", async () => {
+      const subdir1 = await dir1.getDirectoryHandle("subdir1");
+      const file = await subdir1.getFileHandle("text.txt");
+      fs.remove("dir1", { recursive: true });
+      expect(await handle.resolve(dir1)).toEqual(["dir1"]);
+      expect(await dir1.resolve(file)).toEqual(["subdir1", "text.txt"]);
+      expect(await dir1.resolve(dir1)).toEqual([]);
+      expect(await subdir1.resolve(dir1)).toBe(null);
+    });
+
+    it("should not resolve handles of another file system and entries with common name prefix", async () => {
+      const other = bootstrap();
+      const file = other.fileSystem.createFile("dir1/file");
+      expect(await dir1.resolve(other.fileHandleFactory.create(file))).toBe(
+        null
+      );
+      fs.makeDirectory("dir10");
+      const dir10 = await handle.getDirectoryHandle("dir10");
+      expect(await dir1.resolve(dir10)).toBe(null);
+    });
+
+    it("should reject with TypeError when resolved value is not a handle", async () => {
+      await expect(handle.resolve({} as Handle)).rejects.toThrow(TypeError);
+    });
+  });
+
+  describe("entry names with path separators", () => {
+    it.each(["..", ".", "", "a/b", "a\\b", "/dir1"])(
+      "should reject with TypeError for '%s' even if validator allows it",
+      async (name) => {
+        const context = bootstrap({
+          readPermission: "granted",
+          readwritePermission: "granted",
+          entryNameValidator: { isValidName: () => true },
+        });
+        const root = context.fileSystem.makeDirectory("parent/dir", {
+          recursive: true,
+        });
+        const directory = context.directoryHandleFactory.create(root);
+        const options = { create: true, recursive: true };
+        for (const result of [
+          directory.getFileHandle(name, options),
+          directory.getDirectoryHandle(name, options),
+          directory.removeEntry(name, options),
+        ]) {
+          await expect(result).rejects.toThrow(TypeError);
+        }
+        expect(context.fileSystem.getDescendantPaths("")).toEqual([
+          "parent",
+          "parent/dir",
+        ]);
+      }
+    );
+  });
+
+  describe("iteration", () => {
+    const methods = ["keys", "values", "entries"] as const;
+    const doneResult = { done: true, value: undefined };
+    let dir: DirectoryHandle;
+
+    const getName = (value: unknown): string =>
+      Array.isArray(value)
+        ? value[0]
+        : value instanceof Handle
+          ? value.name
+          : (value as string);
+
+    beforeEach(async () => {
+      dir = await handle.getDirectoryHandle("iterated", { create: true });
+      ["a", "b", "c", "d"].forEach((name) => fs.createFile(`iterated/${name}`));
+    });
+
+    describe.each(methods)("%s()", (method) => {
+      const collect = async (onStep: (name: string) => void = () => {}) => {
+        const names: string[] = [];
+        for await (const value of dir[method]()) {
+          names.push(getName(value));
+          onStep(getName(value));
+        }
+        return names;
+      };
+
+      it("should skip removed entries and go on", async () => {
+        const names = await collect((name) => {
+          if (name === "a") {
+            fs.remove("iterated/b");
+          }
+        });
+        expect(names).toEqual(["a", "c", "d"]);
+      });
+
+      it("should return entries created during iteration and not repeat recreated ones", async () => {
+        const names = await collect((name) => {
+          if (name === "b") {
+            fs.remove("iterated/a");
+            fs.createFile("iterated/a");
+            fs.createFile("iterated/e");
+          }
+        });
+        expect(names).toEqual(["a", "b", "c", "d", "e"]);
+      });
+
+      it("should not return duplicates from overlapping next() calls", async () => {
+        const iterator = dir[method]();
+        const results = await Promise.all(
+          Array.from({ length: 6 }, () => iterator.next())
+        );
+        expect(results.map(({ done }) => !!done)).toEqual([
+          false,
+          false,
+          false,
+          false,
+          true,
+          true,
+        ]);
+        expect(results.slice(0, 4).map(({ value }) => getName(value))).toEqual([
+          "a",
+          "b",
+          "c",
+          "d",
+        ]);
+      });
+
+      it("should finish on empty directory and stay finished", async () => {
+        fs.remove("iterated", { recursive: true });
+        fs.makeDirectory("iterated");
+        const iterator = dir[method]();
+        expect(await iterator.next()).toEqual(doneResult);
+        fs.createFile("iterated/new");
+        expect(await iterator.next()).toEqual(doneResult);
+      });
+
+      it.each(["empty", "not empty"])(
+        "should reject with NotAllowedError without 'read' permission when directory is %s",
+        async (state) => {
+          if (state === "empty") {
+            fs.remove("iterated", { recursive: true });
+            fs.makeDirectory("iterated");
+          }
+          permissionsManager.setState("iterated", "read", "prompt");
+          const error = await dir[method]()
+            .next()
+            .catch((e) => e);
+          expect(error).toBeInstanceOf(DOMException);
+          expect(error.name).toBe("NotAllowedError");
+        }
+      );
+
+      it("should check permission on every step", async () => {
+        const iterator = dir[method]();
+        await iterator.next();
+        permissionsManager.setState("iterated", "read", "denied");
+        await expect(iterator.next()).rejects.toMatchObject({
+          name: "NotAllowedError",
+        });
+        // Rejected iterator is finished, as WebIDL requires.
+        expect(await iterator.next()).toEqual(doneResult);
+      });
+
+      it("should reject with NotFoundError when directory is removed", async () => {
+        const iterator = dir[method]();
+        await iterator.next();
+        fs.remove("iterated", { recursive: true });
+        await expect(iterator.next()).rejects.toMatchObject({
+          name: "NotFoundError",
+        });
+        await expect(dir[method]().next()).rejects.toMatchObject({
+          name: "NotFoundError",
+        });
+      });
+    });
+  });
 });
