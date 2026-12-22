@@ -31,7 +31,7 @@ describe("FileHandle class", () => {
     }));
 
     descriptor = fs.createFile(path);
-    fs.writeFile(descriptor, new Uint8Array([1, 2, 3]));
+    fs.writeFile(descriptor, new Uint8Array([1, 2, 3]).buffer);
     handle = factory.create(descriptor);
   });
 
@@ -160,12 +160,12 @@ describe("FileHandle class", () => {
       );
     });
 
-    it("should throw TypeError when 'mode' is other than 'read' of 'readwrite", () => {
-      // eslint-disable-next-line @typescript-eslint/ban-ts-comment
-      // @ts-ignore
-      expect(() => handle.queryPermission({ mode: "write" })).rejects.toThrow(
-        TypeError
-      );
+    it("should throw TypeError when 'mode' is other than 'read' of 'readwrite", async () => {
+      await expect(() =>
+        // eslint-disable-next-line @typescript-eslint/ban-ts-comment
+        // @ts-ignore
+        handle.queryPermission({ mode: "write" })
+      ).rejects.toThrow(TypeError);
     });
   });
 

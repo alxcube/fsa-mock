@@ -162,15 +162,15 @@ describe("PermissionsManager class", () => {
       expect(ancestorStatus.state).toBe("denied");
     });
 
-    it("should reject with TypeError when given path is invalid", () => {
+    it("should reject with TypeError when given path is invalid", async () => {
       fs.remove(descriptor.fullPath);
-      expect(() =>
+      await expect(() =>
         manager.requestPermission(descriptor.fullPath, "read")
       ).rejects.toThrow(TypeError);
     });
 
-    it("should reject with TypeError when mode is neither 'read' nor 'readwrite'", () => {
-      expect(() =>
+    it("should reject with TypeError when mode is neither 'read' nor 'readwrite'", async () => {
+      await expect(() =>
         manager.requestPermission(
           descriptor.fullPath,
           "write" as FileSystemPermissionMode
