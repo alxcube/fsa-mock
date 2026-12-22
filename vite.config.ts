@@ -8,9 +8,21 @@ export default defineConfig({
   plugins: [
     dts({
       insertTypesEntry: true,
-      outDirs: "./dist/types",
+      outDirs: [
+        { dir: "./dist/types", moduleFormat: "esm" },
+        { dir: "./dist/types", moduleFormat: "cjs" },
+      ],
       strictOutput: false,
       include: "./src",
+      // Public types rely on globals from this package. TypeScript no longer adds
+      // the reference by itself, and the plugin drops one written in the sources.
+      beforeWriteFile: (filePath, content) =>
+        /fsa-mock\.d\.[cm]ts$/.test(filePath) &&
+        !content.startsWith("/// <reference")
+          ? {
+              content: `/// <reference types="wicg-file-system-access" />\n${content}`,
+            }
+          : undefined,
     }),
     banner(
       `${packageInfo.name} ${packageInfo.version}\n© 2023 ${packageInfo.author}\nLicense: ${packageInfo.license}`

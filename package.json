@@ -4,11 +4,17 @@
   "type": "module",
   "main": "./dist/fsa-mock.umd.cjs",
   "module": "./dist/fsa-mock.js",
-  "types": "./dist/fsa-mock.d.ts",
+  "types": "./dist/fsa-mock.d.mts",
   "exports": {
     ".": {
-      "import": "./dist/fsa-mock.js",
-      "require": "./dist/fsa-mock.umd.cjs"
+      "import": {
+        "types": "./dist/fsa-mock.d.mts",
+        "default": "./dist/fsa-mock.js"
+      },
+      "require": {
+        "types": "./dist/fsa-mock.d.cts",
+        "default": "./dist/fsa-mock.umd.cjs"
+      }
     }
   },
   "scripts": {
