@@ -63,10 +63,17 @@ export class FileHandle extends Handle implements FileSystemFileHandle {
   }
 
   /**
-   * {@inheritDoc}
+   * Creates sync access handle. Rejects with 'InvalidStateError' DOMException if the file is not in origin private file
+   * system. Unlike in browsers, the method is available not only in dedicated workers.
    */
   async createSyncAccessHandle(): Promise<SyncAccessHandle> {
     await this.ensurePermissionGranted("readwrite");
+    if (!this.fileSystem.isOriginPrivate) {
+      throw new DOMException(
+        "Sync access handles can be created only for files in the origin private file system.",
+        "InvalidStateError"
+      );
+    }
     return this.syncAccessHandleFactory.create(this.locateFile());
   }
 

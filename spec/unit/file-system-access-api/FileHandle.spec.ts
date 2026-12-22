@@ -26,11 +26,7 @@ describe("FileHandle class", () => {
       fileSystem: fs,
       permissionsManager,
       fileHandleFactory: factory,
-    } = bootstrap({
-      readPermission: "granted",
-      readwritePermission: "granted",
-      resolveToPermission: "granted",
-    }));
+    } = bootstrap().opfs); // Sync access handles work only in OPFS.
 
     descriptor = fs.createFile(path);
     fs.writeFile(descriptor, new Uint8Array([1, 2, 3]).buffer);

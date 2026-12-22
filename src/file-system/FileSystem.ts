@@ -69,8 +69,12 @@ export class FileSystem {
    * FileSystem constructor.
    *
    * @param diskSize Virtual disk size in bytes.
+   * @param isOriginPrivate Is it origin private file system. Sync access handles work only there.
    */
-  constructor(private diskSize = Infinity) {
+  constructor(
+    private diskSize = Infinity,
+    readonly isOriginPrivate = false
+  ) {
     this.registry = new Map();
     this.disk = new Map();
     // create file system root

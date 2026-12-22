@@ -619,6 +619,10 @@ describe("DirectoryHandle class", () => {
     });
 
     it("should reject while file has open sync access handle", async () => {
+      // Sync access handles work only in OPFS.
+      ({ fileSystem: fs, directoryHandleFactory: factory } = bootstrap().opfs);
+      fs.createFile("file-at-root.txt");
+      handle = factory.create(fs.getDirectoryDescriptor(""));
       const file = await handle.getFileHandle("file-at-root.txt");
       const syncHandle = await file.createSyncAccessHandle();
       await expectLocked("file-at-root.txt");
