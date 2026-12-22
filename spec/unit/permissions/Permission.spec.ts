@@ -90,6 +90,33 @@ describe("Permission class", () => {
     });
   });
 
+  describe("constraint of 'readwrite' state", () => {
+    it.each<[PermissionState, PermissionState, PermissionState]>([
+      ["granted", "granted", "granted"],
+      ["granted", "prompt", "prompt"],
+      ["granted", "denied", "denied"],
+      ["prompt", "granted", "prompt"],
+      ["prompt", "prompt", "prompt"],
+      ["prompt", "denied", "denied"],
+      ["denied", "granted", "denied"],
+      ["denied", "prompt", "denied"],
+      ["denied", "denied", "denied"],
+    ])(
+      "should turn initial 'read' %s and 'readwrite' %s to 'readwrite' %s",
+      (read, readwrite, expected) => {
+        const permission = new Permission(read, readwrite);
+        expect(permission.getRead()).toBe(read);
+        expect(permission.getReadwrite()).toBe(expected);
+      }
+    );
+
+    it("should keep 'readwrite' denied while 'read' is denied", () => {
+      permission.setRead("denied");
+      permission.setReadwrite("prompt");
+      expect(permission.getReadwrite()).toBe("denied");
+    });
+  });
+
   describe("get() method", () => {
     it("should call getRead() or getReadwrite() method, depending on 'mode' argument value", () => {
       const getReadSpy = vi.spyOn(permission, "getRead");

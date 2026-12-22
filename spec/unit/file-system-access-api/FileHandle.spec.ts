@@ -88,8 +88,10 @@ describe("FileHandle class", () => {
       expect(syncAccessHandle).toBeInstanceOf(SyncAccessHandle);
     });
 
-    it("should reject with NotAllowedError DOMException when 'read' permission is not 'granted'", async () => {
+    it("should request 'readwrite' permission and reject with NotAllowedError DOMException when it is not granted", async () => {
       permissionsManager.setState(descriptor.fullPath, "read", "prompt");
+      const prompt = vi.fn(() => "denied" as const);
+      permissionsManager.setPromptPermissionProvider(prompt);
       try {
         await handle.createSyncAccessHandle();
         expect.fail("Should throw DOMException");
@@ -117,8 +119,10 @@ describe("FileHandle class", () => {
       expect(writable).toBeInstanceOf(WritableFileStream);
     });
 
-    it("should reject with NotAllowedError DOMException when 'read' permission is not 'granted'", async () => {
+    it("should request 'readwrite' permission and reject with NotAllowedError DOMException when it is not granted", async () => {
       permissionsManager.setState(descriptor.fullPath, "read", "prompt");
+      const prompt = vi.fn(() => "denied" as const);
+      permissionsManager.setPromptPermissionProvider(prompt);
       try {
         await handle.createWritable();
         expect.fail("Should throw DOMException");
@@ -137,6 +141,62 @@ describe("FileHandle class", () => {
         expect(e).toBeInstanceOf(DOMException);
         expect((e as DOMException).name).toBe("NotFoundError");
       }
+    });
+  });
+
+  describe("permission checks", () => {
+    const notAllowed = { name: "NotAllowedError" };
+    const writeMethods = ["createWritable", "createSyncAccessHandle"] as const;
+
+    it.each(writeMethods)(
+      "should prompt for 'readwrite' in %s()",
+      async (method) => {
+        const prompt = vi.fn(() => "granted" as const);
+        permissionsManager.setPromptPermissionProvider(prompt);
+        permissionsManager.setState(path, "readwrite", "prompt");
+        await (await handle[method]()).close();
+        expect(prompt).toHaveBeenCalledExactlyOnceWith("readwrite", fs, path);
+      }
+    );
+
+    it("should not prompt in getFile()", async () => {
+      const prompt = vi.fn(() => "granted" as const);
+      permissionsManager.setPromptPermissionProvider(prompt);
+      permissionsManager.setState(path, "read", "prompt");
+      await expect(handle.getFile()).rejects.toMatchObject(notAllowed);
+      expect(prompt).not.toHaveBeenCalled();
+    });
+
+    it("should be made before the check of existence", async () => {
+      permissionsManager.setState(path, "read", "denied");
+      fs.remove(path);
+      for (const method of ["getFile", ...writeMethods] as const) {
+        await expect(handle[method]()).rejects.toMatchObject(notAllowed);
+      }
+    });
+
+    it("should return state for handle of removed entry", async () => {
+      fs.remove(path);
+      expect(await handle.queryPermission()).toBe("granted");
+      permissionsManager.setState(path, "readwrite", "prompt");
+      expect(await handle.requestPermission({ mode: "readwrite" })).toBe(
+        "granted"
+      );
+    });
+
+    it("should locate the file after the prompt", async () => {
+      for (const method of writeMethods) {
+        permissionsManager.setState(path, "readwrite", "prompt");
+        permissionsManager.setPromptPermissionProvider(async () => {
+          fs.remove(path);
+          return "granted" as const;
+        });
+        await expect(handle[method]()).rejects.toMatchObject({
+          name: "NotFoundError",
+        });
+        fs.createFile(path);
+      }
+      (await handle.createSyncAccessHandle()).close();
     });
   });
 
@@ -408,9 +468,16 @@ describe("FileHandle class", () => {
     });
 
     it("should not take the lock when creation fails", async () => {
-      permissionsManager.setState(path, "readwrite", "prompt");
-      await expect(handle.createWritable()).rejects.toThrow();
-      await expect(handle.createSyncAccessHandle()).rejects.toThrow();
+      permissionsManager.setPromptPermissionProvider(() => "denied");
+      for (const method of [
+        "createWritable",
+        "createSyncAccessHandle",
+      ] as const) {
+        permissionsManager.setState(path, "readwrite", "prompt");
+        await expect(handle[method]()).rejects.toMatchObject({
+          name: "NotAllowedError",
+        });
+      }
       permissionsManager.setState(path, "readwrite", "granted");
       await expectUnlocked();
     });

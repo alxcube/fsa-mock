@@ -206,7 +206,8 @@ export class API {
   }
 
   /**
-   * Sets permission for given path.
+   * Sets permission for given path, which may not exist yet, and for all its descendants. "denied" state is not changed
+   * by pickers and by answers to permission prompts.
    *
    * @param path
    * @param mode

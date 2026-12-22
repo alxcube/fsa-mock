@@ -69,8 +69,8 @@ export class WritableFileStreamSink implements UnderlyingSink<FileSystemWriteChu
     try {
       const writeParams = this.convertToWriteParams(chunk);
 
-      this.temporaryFile.ensureTargetExists();
       this.ensureHasWritePermission();
+      this.temporaryFile.ensureTargetExists();
       this.validateWriteCommand(writeParams);
 
       switch (writeParams.type) {
@@ -96,8 +96,8 @@ export class WritableFileStreamSink implements UnderlyingSink<FileSystemWriteChu
   async close(): Promise<void> {
     this.ensureNotClosed("Cannot close a CLOSED writable stream");
     try {
-      this.temporaryFile.ensureTargetExists();
       this.ensureHasWritePermission();
+      this.temporaryFile.ensureTargetExists();
       if (this.error) {
         throw new TypeError("Cannot close a ERRORED writable stream");
       }

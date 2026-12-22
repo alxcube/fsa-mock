@@ -54,8 +54,7 @@ export class FileHandle extends Handle implements FileSystemFileHandle {
    * {@inheritDoc}
    */
   async getFile(): Promise<File> {
-    this.locateFile();
-    await this.ensureHasPermission();
+    await this.ensurePermissionGranted("read");
     const descriptor = this.locateFile();
     const buffer = this.fileSystem.readFile(descriptor);
     return new File([buffer], this.name, {
@@ -67,8 +66,7 @@ export class FileHandle extends Handle implements FileSystemFileHandle {
    * {@inheritDoc}
    */
   async createSyncAccessHandle(): Promise<SyncAccessHandle> {
-    this.locateFile();
-    await this.ensureHasPermission(true);
+    await this.ensurePermissionGranted("readwrite");
     return this.syncAccessHandleFactory.create(this.locateFile());
   }
 
@@ -78,8 +76,7 @@ export class FileHandle extends Handle implements FileSystemFileHandle {
   async createWritable(
     options?: FileSystemCreateWritableOptions
   ): Promise<FileSystemWritableFileStream> {
-    this.locateFile();
-    await this.ensureHasPermission(true);
+    await this.ensurePermissionGranted("readwrite");
     return this.writableFileStreamFactory.create(
       this.locateFile(),
       options?.keepExistingData

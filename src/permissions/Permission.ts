@@ -17,15 +17,25 @@ export class Permission {
   >;
 
   /**
-   * Permission constructor.
+   * 'readwrite' permission state.
+   * @private
+   */
+  private readwrite: PermissionState;
+
+  /**
+   * Permission constructor. 'readwrite' state is replaced by 'read' state, if they contradict to each other.
    *
    * @param read
    * @param readwrite
    */
   constructor(
     private read: PermissionState = "prompt",
-    private readwrite: PermissionState = "prompt"
+    readwrite: PermissionState = "prompt"
   ) {
+    this.readwrite =
+      read === "denied" || (read === "prompt" && readwrite === "granted")
+        ? read
+        : readwrite;
     this.subscribers = new Map();
   }
 
@@ -67,13 +77,16 @@ export class Permission {
   }
 
   /**
-   * Sets 'readwrite' permission state.
+   * Sets 'readwrite' permission state. Granting it grants 'read' too. While 'read' is denied, 'readwrite' can't become
+   * "prompt" and stays denied.
    *
    * @param state
    */
   setReadwrite(state: PermissionState) {
     if (state === "granted") {
       this.setRead(state);
+    } else if (this.read === "denied") {
+      state = "denied";
     }
     const oldState = this.readwrite;
     this.readwrite = state;

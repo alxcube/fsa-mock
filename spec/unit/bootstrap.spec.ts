@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import {
   bootstrap,
+  BootstrapOptions,
   DefaultEntryNameValidator,
   DefaultPermissionsProvider,
   DirectoryHandleFactory,
@@ -68,6 +69,37 @@ describe("bootstrap() function", () => {
     });
     expect(presetProvider.prompt("readwrite", fs2, "")).toBe("denied");
   });
+
+  it.each<[BootstrapOptions, PermissionState, PermissionState]>([
+    [{ readwritePermission: "granted" }, "granted", "granted"],
+    [
+      { readPermission: undefined, readwritePermission: "granted" },
+      "granted",
+      "granted",
+    ],
+    [{ readwritePermission: "denied" }, "prompt", "denied"],
+    [{ readPermission: "granted" }, "granted", "prompt"],
+    [{ readPermission: "denied" }, "denied", "denied"],
+    [
+      { readPermission: "denied", readwritePermission: "granted" },
+      "denied",
+      "denied",
+    ],
+    [
+      { readPermission: "prompt", readwritePermission: "granted" },
+      "prompt",
+      "prompt",
+    ],
+  ])(
+    "should turn options %o to 'read' %s and 'readwrite' %s",
+    (options, read, readwrite) => {
+      const { permissionsManager } = bootstrap(options);
+      for (const path of ["", "dir/file"]) {
+        expect(permissionsManager.getState(path, "read")).toBe(read);
+        expect(permissionsManager.getState(path, "readwrite")).toBe(readwrite);
+      }
+    }
+  );
 
   it("should return FileSystem with disk size set by 'diskSize' option", () => {
     const { fileSystem: fs1 } = bootstrap();

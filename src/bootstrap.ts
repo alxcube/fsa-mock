@@ -40,12 +40,14 @@ export interface BootstrapOptions {
 
   /**
    * Initial permission state for 'read' mode. Ignored if 'permissionProvider' option is set.
-   * @default "prompt"
+   * @default "granted" if 'readwritePermission' is "granted", otherwise "prompt"
    */
   readPermission?: PermissionState;
 
   /**
-   * Initial permission state for 'readwrite' mode. Ignored if 'permissionProvider' option is set.
+   * Initial permission state for 'readwrite' mode. Ignored if 'permissionProvider' option is set. "granted"
+   * state grants 'read' too, unless 'readPermission' is set. If 'readPermission' is set to "prompt" or "denied", it is
+   * used instead of "granted" for 'readwrite' mode too.
    * @default "prompt"
    */
   readwritePermission?: PermissionState;
@@ -119,15 +121,10 @@ export function bootstrap(options: BootstrapOptions = {}): GlobalContext {
   if (options.permissionsProvider) {
     permissionsProvider = options.permissionsProvider;
   } else {
-    const {
-      readPermission = "prompt",
-      readwritePermission = "prompt",
-      resolveToPermission = "granted",
-    } = options;
     permissionsProvider = new DefaultPermissionsProvider(
-      readPermission,
-      readwritePermission,
-      resolveToPermission
+      options.readPermission,
+      options.readwritePermission,
+      options.resolveToPermission
     );
   }
 

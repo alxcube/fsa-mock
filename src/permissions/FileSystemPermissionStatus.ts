@@ -43,8 +43,8 @@ export class FileSystemPermissionStatus
     if (this._onchange) {
       this.removeEventListener("change", this._onchange);
     }
+    this._onchange = listener;
     if (listener) {
-      this._onchange = listener;
       this.addEventListener("change", listener);
     }
   }

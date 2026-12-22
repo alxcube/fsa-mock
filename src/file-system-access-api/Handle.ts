@@ -127,16 +127,17 @@ export abstract class Handle implements FileSystemHandle {
   }
 
   /**
-   * Checks if current handle has granted permission and throws 'NotAllowedError' DOMException if
-   * permission isn't granted.
-   * By default, checks "read" permission unless 'write' param is set to true.
+   * Checks if current handle has granted permission of given mode and throws 'NotAllowedError' DOMException if it hasn't.
+   * As the spec requires, "readwrite" permission is requested, i.e. can be prompted, and "read" one is only queried.
    *
-   * @param write
+   * @param mode
    * @protected
    */
-  protected async ensureHasPermission(write = false) {
-    const mode = write ? "readwrite" : "read";
-    const state = await this.queryPermission({ mode });
+  protected async ensurePermissionGranted(mode: FileSystemPermissionMode) {
+    const state =
+      mode === "readwrite"
+        ? await this.requestPermission({ mode })
+        : await this.queryPermission({ mode });
     if (state !== "granted") {
       throwNotAllowedError();
     }

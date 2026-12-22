@@ -375,6 +375,19 @@ describe("WritableFileStream class", () => {
     });
 
     describe("removed file", () => {
+      it.each(["write", "close"] as const)(
+        "should check permission before existence on %s()",
+        async (method) => {
+          fs.remove(filePath);
+          permissionsManager.setState(filePath, "readwrite", "denied");
+          const operation =
+            method === "write" ? stream.write("a") : stream.close();
+          await expect(operation).rejects.toMatchObject({
+            name: "NotAllowedError",
+          });
+        }
+      );
+
       it("should reject with NotFoundError on write()", async () => {
         fs.remove(filePath);
         const error = await stream.write("a").catch((e) => e);
