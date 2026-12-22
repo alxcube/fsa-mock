@@ -1,15 +1,20 @@
 import { fileURLToPath } from "node:url";
 import { mergeConfig } from "vite";
-import { configDefaults, defineConfig } from "vitest/config";
-import viteConfig from "./vite.config";
+import { defineConfig } from "vitest/config";
+import { webdriverio } from "@vitest/browser-webdriverio";
+import viteConfig from "./vite.config.ts";
 
 export default mergeConfig(
   viteConfig,
   defineConfig({
     test: {
-      exclude: [...configDefaults.exclude, "spec/*"],
+      include: ["spec/**/*.spec.ts"],
       root: fileURLToPath(new URL("./", import.meta.url)),
-      browser: { enabled: true, name: "chrome" },
+      browser: {
+        enabled: true,
+        provider: webdriverio(),
+        instances: [{ browser: "chrome" }],
+      },
     },
   })
 );

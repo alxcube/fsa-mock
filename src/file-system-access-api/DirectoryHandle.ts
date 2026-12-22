@@ -27,7 +27,7 @@ export class DirectoryHandle
    * Directory descriptor.
    * @protected
    */
-  protected declare descriptor: DirectoryDescriptor;
+  declare protected descriptor: DirectoryDescriptor;
 
   /**
    * {@inheritDoc}

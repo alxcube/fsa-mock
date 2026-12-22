@@ -254,7 +254,7 @@ describe("FileSystem class", () => {
     it("should update size property of file descriptor", () => {
       expect(descriptor.size).toBe(1024);
       const newData = new Uint8Array(10);
-      fs.writeFile(descriptor, newData);
+      fs.writeFile(descriptor, newData.buffer);
       expect(descriptor.size).toBe(10);
     });
 
