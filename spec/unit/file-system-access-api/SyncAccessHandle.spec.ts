@@ -3,7 +3,7 @@ import { FileSystem, FileDescriptor, SyncAccessHandle } from "../../../src";
 
 describe("SyncAccessHandle class", () => {
   let fs: FileSystem;
-  let data: Uint8Array;
+  let data: Uint8Array<ArrayBuffer>;
   let descriptor: FileDescriptor;
   let handle: SyncAccessHandle;
 

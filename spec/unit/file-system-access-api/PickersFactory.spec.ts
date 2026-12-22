@@ -271,14 +271,16 @@ describe("PickerFactories class", () => {
         }
       });
 
-      it("should reject with TypeError when not all provided paths have same parent path", () => {
+      it("should reject with TypeError when not all provided paths have same parent path", async () => {
         fileSystem.createFile("deeper/file3");
         pickersFactory.setOpenFilePickerProvider(() => [
           "file1",
           "file2",
           "deeper/file3",
         ]);
-        expect(() => showPicker({ multiple: true })).rejects.toThrow(TypeError);
+        await expect(() => showPicker({ multiple: true })).rejects.toThrow(
+          TypeError
+        );
       });
     });
   });

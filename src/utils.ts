@@ -102,8 +102,8 @@ export interface CopyArrayBufferOptions {
  * @param options
  */
 export function copyArrayBuffer(
-  source: ArrayBuffer,
-  destination: ArrayBuffer,
+  source: ArrayBufferLike,
+  destination: ArrayBufferLike,
   options: CopyArrayBufferOptions = {}
 ): number {
   const {
@@ -154,11 +154,13 @@ export function copyArrayBuffer(
  *
  * @param bufferSources
  */
-export function concatArrayBuffers(bufferSources: BufferSource[]): ArrayBuffer {
+export function concatArrayBuffers(
+  bufferSources: AllowSharedBufferSource[]
+): ArrayBuffer {
   const buffers = bufferSources.map((source) =>
     "buffer" in source ? source.buffer : source
   );
-  return buffers.reduce((concatenated, buffer) => {
+  return buffers.reduce<ArrayBuffer>((concatenated, buffer) => {
     const targetBuffer = new ArrayBuffer(
       concatenated.byteLength + buffer.byteLength
     );

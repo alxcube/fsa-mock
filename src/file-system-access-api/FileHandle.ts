@@ -14,7 +14,7 @@ export class FileHandle extends Handle implements FileSystemFileHandle {
    * File descriptor.
    * @protected
    */
-  protected declare descriptor: FileDescriptor;
+  declare protected descriptor: FileDescriptor;
 
   /**
    * {@inheritDoc}

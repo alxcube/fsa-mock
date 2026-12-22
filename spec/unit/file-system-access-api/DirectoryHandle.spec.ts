@@ -189,10 +189,10 @@ describe("DirectoryHandle class", () => {
       }
     });
 
-    it("should throw TypeError when name contains illegal characters", () => {
-      expect(() => handle.getDirectoryHandle("directory?")).rejects.toThrow(
-        TypeError
-      );
+    it("should throw TypeError when name contains illegal characters", async () => {
+      await expect(() =>
+        handle.getDirectoryHandle("directory?")
+      ).rejects.toThrow(TypeError);
     });
   });
 
@@ -282,8 +282,8 @@ describe("DirectoryHandle class", () => {
       }
     });
 
-    it("should throw TypeError when name is invalid", () => {
-      expect(() => handle.getFileHandle("")).rejects.toThrow(TypeError);
+    it("should throw TypeError when name is invalid", async () => {
+      await expect(() => handle.getFileHandle("")).rejects.toThrow(TypeError);
     });
   });
 
@@ -366,8 +366,10 @@ describe("DirectoryHandle class", () => {
       }
     });
 
-    it("should throw TypeError when name contains illegal characters", () => {
-      expect(() => handle.removeEntry("file/txt")).rejects.toThrow(TypeError);
+    it("should throw TypeError when name contains illegal characters", async () => {
+      await expect(() => handle.removeEntry("file/txt")).rejects.toThrow(
+        TypeError
+      );
     });
   });
 

@@ -5,9 +5,7 @@ import type { PermissionsManager } from "../permissions";
 /**
  * UnderlyingSink implementation for WritableFileStream class.
  */
-export class WritableFileStreamSink
-  implements UnderlyingSink<FileSystemWriteChunkType>
-{
+export class WritableFileStreamSink implements UnderlyingSink<FileSystemWriteChunkType> {
   /**
    * Text encoder.
    * @private
