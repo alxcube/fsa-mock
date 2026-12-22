@@ -13,7 +13,7 @@ describe("SyncAccessHandle class", () => {
     data = new Uint8Array(numbers);
     descriptor = fs.createFile("path/to/file.txt", { size: data.length });
     fs.writeFile(descriptor, data.buffer);
-    handle = new SyncAccessHandle(descriptor, fs, true);
+    handle = new SyncAccessHandle(descriptor, fs);
   });
 
   describe("close() method", () => {
@@ -107,7 +107,7 @@ describe("SyncAccessHandle class", () => {
       const encoder = new TextEncoder();
       const decoder = new TextDecoder();
       fs.writeFile(descriptor, encoder.encode(string).buffer);
-      handle = new SyncAccessHandle(descriptor, fs, true);
+      handle = new SyncAccessHandle(descriptor, fs);
       let accumulated = "";
       let readBytes;
       do {
@@ -163,6 +163,13 @@ describe("SyncAccessHandle class", () => {
   });
 
   describe("file modification", () => {
+    it("should not change file when handle is opened", () => {
+      const { lastModified } = descriptor;
+      new SyncAccessHandle(descriptor, fs).close();
+      expect(new Uint8Array(fs.readFile(descriptor))).toEqual(data);
+      expect(descriptor.lastModified).toBe(lastModified);
+    });
+
     it("should change file directly without flush()", () => {
       handle.truncate(2);
       expect(descriptor.size).toBe(2);
@@ -201,7 +208,7 @@ describe("SyncAccessHandle class", () => {
       limitedFs = new FileSystem(10);
       limitedDescriptor = limitedFs.createFile("file");
       limitedFs.writeFile(limitedDescriptor, new Uint8Array([1, 2, 3]));
-      limitedHandle = new SyncAccessHandle(limitedDescriptor, limitedFs, true);
+      limitedHandle = new SyncAccessHandle(limitedDescriptor, limitedFs);
       limitedHandle.read(new Uint8Array(2));
     });
 
@@ -297,7 +304,7 @@ describe("SyncAccessHandle class", () => {
       const encodedString = new TextEncoder().encode(string);
       const descriptor = fs.createFile("nulls.txt");
       fs.writeFile(descriptor, encodedString.buffer);
-      const handle = new SyncAccessHandle(descriptor, fs, true);
+      const handle = new SyncAccessHandle(descriptor, fs);
       handle.truncate(encodedString.byteLength + 3);
       handle.flush();
       const decodedString = new TextDecoder().decode(fs.readFile(descriptor));

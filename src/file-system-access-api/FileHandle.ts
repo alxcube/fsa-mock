@@ -68,7 +68,7 @@ export class FileHandle extends Handle implements FileSystemFileHandle {
   async createSyncAccessHandle(): Promise<SyncAccessHandle> {
     this.ensureFileExists();
     await this.ensureHasPermission(true);
-    return this.syncAccessHandleFactory.create(this.descriptor, true);
+    return this.syncAccessHandleFactory.create(this.descriptor);
   }
 
   /**

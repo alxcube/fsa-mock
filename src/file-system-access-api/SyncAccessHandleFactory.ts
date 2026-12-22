@@ -17,10 +17,9 @@ export class SyncAccessHandleFactory {
    * Creates new SyncAccessHandle instance.
    *
    * @param descriptor
-   * @param keepContent
    */
-  create(descriptor: FileDescriptor, keepContent = false): SyncAccessHandle {
-    return new SyncAccessHandle(descriptor, this.fileSystem, keepContent);
+  create(descriptor: FileDescriptor): SyncAccessHandle {
+    return new SyncAccessHandle(descriptor, this.fileSystem);
   }
 
   /**

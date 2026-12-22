@@ -23,18 +23,13 @@ export class SyncAccessHandle {
    *
    * @param fileDescriptor
    * @param fileSystem
-   * @param keepContent Flag to keep existing file content. If it is not set, the file is emptied.
    */
   constructor(
     private fileDescriptor: FileDescriptor,
-    private fileSystem: FileSystem,
-    keepContent = false
+    private fileSystem: FileSystem
   ) {
     this.state = "open";
     this.cursor = 0;
-    if (!keepContent && this.fileDescriptor.size) {
-      this.fileSystem.writeFile(this.fileDescriptor, new ArrayBuffer(0));
-    }
   }
 
   /**
