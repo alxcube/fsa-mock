@@ -28,12 +28,12 @@ export class WritableFileStreamSinkFactory {
     descriptor: FileDescriptor,
     keepContent = false
   ): WritableFileStreamSink {
-    const syncAccessHandle = this.syncAccessHandleFactory.create(
+    const temporaryFile = this.syncAccessHandleFactory.createTemporaryFile(
       descriptor,
       keepContent
     );
     return new WritableFileStreamSink(
-      syncAccessHandle,
+      temporaryFile,
       descriptor,
       this.permissionsManager
     );

@@ -7,6 +7,8 @@ import {
   PermissionsManager,
   PermissionsProvider,
   DefaultPermissionsProvider,
+  SyncAccessHandleFactory,
+  WritableFileStreamSinkFactory,
 } from "../../../src";
 
 describe("WritableFileStreamSink class", () => {
@@ -192,6 +194,37 @@ describe("WritableFileStreamSink class", () => {
       }
     });
 
+    it.each<[string, FileSystemWriteChunkType]>([
+      ["write", { type: "write", data: new Uint8Array(1), position: 2000 }],
+      ["truncate", { type: "truncate", size: 2000 }],
+    ])(
+      "should leave data, size and cursor unmodified after failed %s",
+      async (_, chunk) => {
+        const temporaryFile = new SyncAccessHandleFactory(
+          fs
+        ).createTemporaryFile(descriptor, true);
+        const sink = new WritableFileStreamSink(
+          temporaryFile,
+          descriptor,
+          permissionsManager
+        );
+        await sink.write(new Uint8Array([1, 2]));
+        await expect(sink.write(chunk)).rejects.toMatchObject({
+          name: "QuotaExceededError",
+        });
+        expect(temporaryFile.getSize()).toBe(10);
+        // Sink is errored, so neither writing nor closing is possible.
+        await expect(sink.write("a")).rejects.toMatchObject({
+          name: "QuotaExceededError",
+        });
+        await expect(sink.close()).rejects.toThrow(TypeError);
+        temporaryFile.flush();
+        expect(new Uint8Array(fs.readFile(descriptor))).toEqual(
+          new Uint8Array([1, 2, 0, 0, 0, 0, 0, 0, 0, 0])
+        );
+      }
+    );
+
     it("should throw TypeError when 'data' prop of 'write' command is undefined or null", async () => {
       // eslint-disable-next-line @typescript-eslint/ban-ts-comment
       // @ts-ignore
@@ -278,6 +311,18 @@ describe("WritableFileStreamSink class", () => {
   });
 
   describe("abort() method", () => {
+    it("should not change file when aborted without reason", async () => {
+      sink = new WritableFileStreamSinkFactory(
+        new SyncAccessHandleFactory(fs),
+        permissionsManager
+      ).create(descriptor);
+      await sink.write("a");
+      await sink.abort(undefined);
+      await expect(sink.write("b")).rejects.toThrow();
+      await expect(sink.close()).rejects.toThrow();
+      expect(fs.readFile(descriptor).byteLength).toBe(10);
+    });
+
     it("should put sink into error state", async () => {
       const error = new Error("test sink error");
       await sink.abort(error);

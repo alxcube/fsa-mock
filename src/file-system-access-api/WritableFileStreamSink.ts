@@ -1,6 +1,9 @@
 import type { SyncAccessHandle } from "./SyncAccessHandle";
 import type { FileDescriptor } from "../file-system";
+import type { TemporaryFile } from "./TemporaryFile";
 import type { PermissionsManager } from "../permissions";
+import { throwNotFoundError } from "../errorHelpers";
+import { toUint8Array, toUnsignedLongLong } from "../utils";
 
 /**
  * UnderlyingSink implementation for WritableFileStream class.
@@ -39,18 +42,18 @@ export class WritableFileStreamSink implements UnderlyingSink<FileSystemWriteChu
   /**
    * WritableFileStreamSink constructor.
    *
-   * @param syncAccessHandle
+   * @param temporaryFile
    * @param descriptor
    * @param permissionsManager
    */
   constructor(
-    private syncAccessHandle: SyncAccessHandle,
+    private temporaryFile: TemporaryFile | SyncAccessHandle,
     private descriptor: FileDescriptor,
     private permissionsManager: PermissionsManager
   ) {
     this.textEncoder = new TextEncoder();
     this.cursor = 0;
-    this.fileSize = this.syncAccessHandle.getSize();
+    this.fileSize = this.temporaryFile.getSize();
   }
 
   /**
@@ -61,6 +64,7 @@ export class WritableFileStreamSink implements UnderlyingSink<FileSystemWriteChu
   async write(chunk: FileSystemWriteChunkType): Promise<void> {
     this.ensureNotInErrorState();
     this.ensureNotClosed("Cannot write to a CLOSED writable stream");
+    this.ensureFileExists();
     this.ensureHasWritePermission();
 
     try {
@@ -71,15 +75,15 @@ export class WritableFileStreamSink implements UnderlyingSink<FileSystemWriteChu
       switch (writeParams.type) {
         case "write": {
           const position =
-            "position" in writeParams
-              ? this.prepareSeekPosition(writeParams.position)
-              : undefined;
-          return this.doWrite(writeParams.data, position);
+            writeParams.position === undefined || writeParams.position === null
+              ? undefined
+              : toUnsignedLongLong(writeParams.position);
+          return await this.doWrite(writeParams.data, position);
         }
         case "seek":
-          return this.doSeek(this.prepareSeekPosition(writeParams.position));
+          return this.doSeek(toUnsignedLongLong(writeParams.position));
         case "truncate":
-          return this.doTruncate(this.prepareTruncateSize(writeParams.size));
+          return this.doTruncate(toUnsignedLongLong(writeParams.size));
       }
     } catch (e) {
       this.error = e;
@@ -92,13 +96,14 @@ export class WritableFileStreamSink implements UnderlyingSink<FileSystemWriteChu
    */
   async close(): Promise<void> {
     this.ensureNotClosed("Cannot close a CLOSED writable stream");
+    this.ensureFileExists();
     this.ensureHasWritePermission();
     if (this.error) {
       throw new TypeError("Cannot close a ERRORED writable stream");
     }
     this.isClosed = true;
-    this.syncAccessHandle.flush();
-    this.syncAccessHandle.close();
+    this.temporaryFile.flush();
+    this.temporaryFile.close();
   }
 
   /**
@@ -108,7 +113,7 @@ export class WritableFileStreamSink implements UnderlyingSink<FileSystemWriteChu
    * @param reason
    */
   async abort(reason: unknown): Promise<void> {
-    this.syncAccessHandle.close();
+    this.temporaryFile.close();
     this.error = reason;
   }
 
@@ -139,11 +144,11 @@ export class WritableFileStreamSink implements UnderlyingSink<FileSystemWriteChu
     data: BufferSource | Blob | string | unknown,
     position = this.cursor
   ) {
-    const buffer = await this.convertToArrayBuffer(data);
-    if (buffer.byteLength + position > this.fileSize) {
-      this.doTruncate(buffer.byteLength + position);
+    const bytes = await this.convertToBytes(data);
+    if (bytes.byteLength + position > this.fileSize) {
+      this.doTruncate(bytes.byteLength + position);
     }
-    const bytesWritten = this.syncAccessHandle.write(buffer, { at: position });
+    const bytesWritten = this.temporaryFile.write(bytes, { at: position });
     this.cursor = position + bytesWritten;
   }
 
@@ -154,7 +159,7 @@ export class WritableFileStreamSink implements UnderlyingSink<FileSystemWriteChu
    * @private
    */
   private doTruncate(size: number) {
-    this.syncAccessHandle.truncate(size);
+    this.temporaryFile.truncate(size);
     if (size < this.cursor) {
       this.cursor = size;
     }
@@ -172,56 +177,34 @@ export class WritableFileStreamSink implements UnderlyingSink<FileSystemWriteChu
   }
 
   /**
-   * Returns ArrayBuffer of given data.
+   * Returns copy of bytes of given data.
    *
    * @param data
    * @private
    */
-  private async convertToArrayBuffer(
+  private async convertToBytes(
     data: BufferSource | Blob | string | unknown
-  ): Promise<ArrayBuffer> {
+  ): Promise<Uint8Array> {
     if (data instanceof Blob) {
-      return data.arrayBuffer();
-    }
-    if (typeof data === "string") {
-      return this.textEncoder.encode(data).buffer;
+      return new Uint8Array(await data.arrayBuffer());
     }
     if (
-      typeof data === "object" &&
-      data !== null &&
-      "buffer" in data &&
-      data.buffer instanceof ArrayBuffer
+      data instanceof ArrayBuffer ||
+      (ArrayBuffer.isView(data) && data.buffer instanceof ArrayBuffer)
     ) {
-      return data.buffer;
+      return new Uint8Array(toUint8Array(data));
     }
-    if (data instanceof ArrayBuffer) {
-      return data;
-    }
-    return this.textEncoder.encode(String(data)).buffer;
+    return this.textEncoder.encode(String(data));
   }
 
   /**
-   * Casts argument to valid truncate() size argument.
-   *
-   * @param size
+   * Throws 'NotFoundError' DOMException if current file was removed.
    * @private
    */
-  private prepareTruncateSize(size: unknown): number {
-    const numSize = Number(size);
-    if (Number.isNaN(numSize)) {
-      return 0;
+  private ensureFileExists() {
+    if (!this.permissionsManager.hasPath(this.descriptor.fullPath)) {
+      throwNotFoundError();
     }
-    return Math.max(0, numSize);
-  }
-
-  /**
-   * Casts argument to valid seek() position argument.
-   *
-   * @param position
-   * @private
-   */
-  private prepareSeekPosition(position: unknown): number {
-    return this.prepareTruncateSize(position);
   }
 
   /**
@@ -230,8 +213,10 @@ export class WritableFileStreamSink implements UnderlyingSink<FileSystemWriteChu
    */
   private ensureHasWritePermission() {
     if (
-      this.permissionsManager.getStatus(this.descriptor.fullPath, "readwrite")
-        .state !== "granted"
+      this.permissionsManager.getState(
+        this.descriptor.fullPath,
+        "readwrite"
+      ) !== "granted"
     ) {
       throw new DOMException(
         "The request is not allowed by the user agent or the platform in the current context.",
