@@ -395,6 +395,95 @@ describe("DirectoryHandle class", () => {
     });
   });
 
+  describe("permissions", () => {
+    const notAllowed = { name: "NotAllowedError" };
+    const states = () =>
+      ["dir2", "dir2/file.txt"].map((path) => [
+        permissionsManager.getState(path, "read"),
+        permissionsManager.getState(path, "readwrite"),
+      ]);
+    let dir2: DirectoryHandle;
+
+    beforeEach(async () => {
+      dir2 = await handle.getDirectoryHandle("dir2");
+    });
+
+    const visitChildren = async () => {
+      await handle.getDirectoryHandle("dir2");
+      await dir2.getFileHandle("file.txt");
+      for (const method of ["keys", "values", "entries"] as const) {
+        for await (const _ of dir2[method]());
+        for await (const _ of handle[method]());
+      }
+    };
+
+    it("should not be changed by getting and listing of handles", async () => {
+      permissionsManager.setState("dir2/file.txt", "read", "denied");
+      const denied = states();
+      await visitChildren();
+      expect(states()).toEqual(denied);
+      const file = await dir2.getFileHandle("file.txt");
+      await expect(file.getFile()).rejects.toMatchObject(notAllowed);
+    });
+
+    it("should let the stream of child file be closed after iteration", async () => {
+      permissionsManager.setState("dir2", "readwrite", "prompt");
+      permissionsManager.setState("dir2/file.txt", "readwrite", "granted");
+      const file = await dir2.getFileHandle("file.txt");
+      const writable = await file.createWritable();
+      await writable.write("abc");
+      await visitChildren();
+      await writable.close();
+      expect(fs.getFileSize("dir2/file.txt")).toBe(3);
+    });
+
+    it("should be inherited by created children", async () => {
+      permissionsManager.setState("dir2", "readwrite", "prompt");
+      const file = await dir2.getFileHandle("new", { create: true });
+      expect(await file.queryPermission({ mode: "readwrite" })).toBe("granted");
+    });
+
+    it("should be checked after the name and before existence", async () => {
+      permissionsManager.setState("dir2", "read", "denied");
+      fs.remove("dir2", { recursive: true });
+      const call = (name: string) => [
+        dir2.getFileHandle(name),
+        dir2.getFileHandle(name, { create: true }),
+        dir2.getDirectoryHandle(name),
+        dir2.getDirectoryHandle(name, { create: true }),
+        dir2.removeEntry(name),
+      ];
+      for (const result of call("a/b")) {
+        await expect(result).rejects.toThrow(TypeError);
+      }
+      for (const result of [
+        ...call("a"),
+        dir2.keys().next(),
+        dir2.values().next(),
+        dir2.entries().next(),
+      ]) {
+        await expect(result).rejects.toMatchObject(notAllowed);
+      }
+      expect(await dir2.queryPermission()).toBe("denied");
+    });
+
+    it("should be prompted only by methods, which change the directory", async () => {
+      const prompt = vi.fn(() => "granted" as const);
+      permissionsManager.setPromptPermissionProvider(prompt);
+      permissionsManager.setState("dir2", "read", "prompt");
+      for (const result of [
+        dir2.getFileHandle("file.txt"),
+        dir2.getDirectoryHandle("a"),
+        dir2.keys().next(),
+      ]) {
+        await expect(result).rejects.toMatchObject(notAllowed);
+      }
+      expect(prompt).not.toHaveBeenCalled();
+      await dir2.removeEntry("file.txt");
+      expect(prompt).toHaveBeenCalledExactlyOnceWith("readwrite", fs, "dir2");
+    });
+  });
+
   describe("location binding", () => {
     const notFound = { name: "NotFoundError" };
     let dir1: DirectoryHandle;

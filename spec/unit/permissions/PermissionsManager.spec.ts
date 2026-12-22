@@ -5,6 +5,8 @@ import {
   PermissionsManager,
   DefaultPermissionsProvider,
   FileSystemPermissionStatus,
+  PermissionsLiteral,
+  PromptPermissionProvider,
 } from "../../../src";
 
 describe("PermissionsManager class", () => {
@@ -27,10 +29,10 @@ describe("PermissionsManager class", () => {
       expect(status).toBeInstanceOf(FileSystemPermissionStatus);
     });
 
-    it("should throw TypeError when given path is invalid", () => {
+    it("should return status for path, which doesn't exist", () => {
       fs.remove(descriptor.fullPath);
-      expect(() => manager.getStatus(descriptor.fullPath, "read")).toThrow(
-        TypeError
+      expect(manager.getStatus(descriptor.fullPath, "read").state).toBe(
+        "prompt"
       );
     });
 
@@ -83,11 +85,10 @@ describe("PermissionsManager class", () => {
       expect(ancestorStatus.state).toBe("granted");
     });
 
-    it("should throw TypeError when given descriptor is invalid", () => {
+    it("should set state for path, which doesn't exist", () => {
       fs.remove(descriptor.fullPath);
-      expect(() =>
-        manager.setState(descriptor.fullPath, "read", "prompt")
-      ).toThrow(TypeError);
+      manager.setState(descriptor.fullPath, "read", "denied");
+      expect(manager.getState(descriptor.fullPath, "read")).toBe("denied");
     });
 
     it("should throw TypeError when mode is neither 'read' nor 'readwrite'", () => {
@@ -162,11 +163,11 @@ describe("PermissionsManager class", () => {
       expect(ancestorStatus.state).toBe("denied");
     });
 
-    it("should reject with TypeError when given path is invalid", async () => {
+    it("should request permission for path, which doesn't exist", async () => {
       fs.remove(descriptor.fullPath);
-      await expect(() =>
-        manager.requestPermission(descriptor.fullPath, "read")
-      ).rejects.toThrow(TypeError);
+      expect(await manager.requestPermission(descriptor.fullPath, "read")).toBe(
+        "granted"
+      );
     });
 
     it("should reject with TypeError when mode is neither 'read' nor 'readwrite'", async () => {
@@ -236,20 +237,215 @@ describe("PermissionsManager class", () => {
     });
   });
 
-  describe("duplicate() method", () => {
-    it("should copy permissions from one path to another", () => {
-      const descriptor2 = fs.createFile("path/to/another/file.txt");
-      manager.setState(descriptor.fullPath, "read", "granted");
-      manager.setState(descriptor.fullPath, "readwrite", "granted");
-      manager.setState(descriptor2.fullPath, "read", "denied");
-      manager.setState(descriptor2.fullPath, "readwrite", "denied");
+  describe("paths without entries", () => {
+    it("should prepare state of entry, which doesn't exist yet", () => {
+      manager.setState("path/to/new/file", "readwrite", "denied");
+      expect(fs.exists("path/to/new")).toBe(false);
+      fs.createFile("path/to/new/file");
+      expect(manager.getState("path/to/new/file", "readwrite")).toBe("denied");
+      expect(manager.getState("path/to/new", "readwrite")).toBe("prompt");
+    });
 
-      manager.duplicate(descriptor.fullPath, descriptor2.fullPath);
+    it("should inherit state of the nearest ancestor", () => {
+      manager.setState("path", "read", "granted");
+      expect(manager.getState("path/no/such/entry", "read")).toBe("granted");
+    });
 
-      expect(manager.getState(descriptor2.fullPath, "read")).toBe("granted");
-      expect(manager.getState(descriptor2.fullPath, "readwrite")).toBe(
+    it("should keep state of removed entry", () => {
+      manager.setState(path, "read", "granted");
+      fs.remove(path);
+      expect(manager.getState(path, "read")).toBe("granted");
+    });
+  });
+
+  describe("initial states", () => {
+    const createManager = (
+      states: Record<string, PermissionsLiteral | undefined>
+    ) =>
+      new PermissionsManager(fs, {
+        initial: (_, path) => states[path],
+        prompt: () => "granted",
+      });
+    const getStates = (manager: PermissionsManager, path: string) => [
+      manager.getState(path, "read"),
+      manager.getState(path, "readwrite"),
+    ];
+
+    it("should be used for any path the provider returns them for, and be inherited by the rest", () => {
+      const manager = createManager({
+        "": { read: "granted", readwrite: "prompt" },
+        "path/to": { read: "denied", readwrite: "denied" },
+        [path]: { read: "granted", readwrite: "granted" },
+      });
+      expect(getStates(manager, path)).toEqual(["granted", "granted"]);
+      expect(getStates(manager, "path/to/other")).toEqual(["denied", "denied"]);
+      expect(getStates(manager, "path/to")).toEqual(["denied", "denied"]);
+      expect(getStates(manager, "path")).toEqual(["granted", "prompt"]);
+    });
+
+    it("should be 'prompt' when the provider returns nothing for the root", () => {
+      expect(getStates(createManager({}), path)).toEqual(["prompt", "prompt"]);
+    });
+
+    it("should be changed together with state of the parent", () => {
+      const manager = createManager({
+        [path]: { read: "granted", readwrite: "granted" },
+      });
+      expect(getStates(manager, path)).toEqual(["granted", "granted"]);
+      manager.setState("path", "read", "denied");
+      expect(getStates(manager, path)).toEqual(["denied", "denied"]);
+    });
+
+    it("should not have granted 'readwrite' without granted 'read'", () => {
+      const manager = createManager({
+        "": { read: "prompt", readwrite: "granted" },
+        path: { read: "denied", readwrite: "granted" },
+      });
+      expect(getStates(manager, "")).toEqual(["prompt", "prompt"]);
+      expect(getStates(manager, "path")).toEqual(["denied", "denied"]);
+    });
+  });
+
+  describe("own states of descendants", () => {
+    it("should be overwritten when state of ancestor is set", () => {
+      manager.setState(path, "read", "denied");
+      manager.setState("path", "read", "granted");
+      expect(manager.getState(path, "read")).toBe("granted");
+      manager.setState(path, "readwrite", "granted");
+      manager.setState("path", "read", "prompt");
+      expect(manager.getState(path, "readwrite")).toBe("prompt");
+    });
+
+    it("should not affect ancestors and siblings", () => {
+      fs.createFile("path/to/file.txt2");
+      manager.setState(path, "readwrite", "granted");
+      expect(manager.getState("path/to", "read")).toBe("prompt");
+      expect(manager.getState("path/to/file.txt2", "read")).toBe("prompt");
+    });
+
+    it("should stay 'denied' when request for ancestor is granted", async () => {
+      manager.setState(path, "readwrite", "denied");
+      manager.setState("path/secret", "read", "denied");
+      expect(await manager.requestPermission("path", "readwrite")).toBe(
         "granted"
       );
+      expect(manager.getState(path, "read")).toBe("granted");
+      expect(manager.getState(path, "readwrite")).toBe("denied");
+      expect(manager.getState("path/secret", "read")).toBe("denied");
+      expect(manager.getState("path/secret", "readwrite")).toBe("denied");
+      expect(manager.getState("path/to", "readwrite")).toBe("granted");
+    });
+  });
+
+  describe("grant() method", () => {
+    it("should grant permission without prompt", () => {
+      const prompt = vi.fn(() => "denied" as const);
+      manager.setPromptPermissionProvider(prompt);
+      manager.grant(path, "read");
+      expect(manager.getState(path, "read")).toBe("granted");
+      expect(manager.getState(path, "readwrite")).toBe("prompt");
+      manager.grant(path, "readwrite");
+      expect(manager.getState(path, "readwrite")).toBe("granted");
+      expect(prompt).not.toHaveBeenCalled();
+    });
+
+    it("should keep 'denied' state", () => {
+      manager.setState(path, "readwrite", "denied");
+      manager.grant(path, "readwrite");
+      expect(manager.getState(path, "read")).toBe("granted");
+      expect(manager.getState(path, "readwrite")).toBe("denied");
+      manager.setState(path, "read", "denied");
+      manager.grant(path, "readwrite");
+      expect(manager.getState(path, "read")).toBe("denied");
+      expect(manager.getState(path, "readwrite")).toBe("denied");
+    });
+  });
+
+  describe("requests", () => {
+    it("should grant 'read' together with 'readwrite'", async () => {
+      expect(await manager.requestPermission(path, "readwrite")).toBe(
+        "granted"
+      );
+      expect(manager.getState(path, "read")).toBe("granted");
+    });
+
+    it("should not prompt for 'readwrite' when 'read' is denied", async () => {
+      const prompt = vi.fn(() => "granted" as const);
+      manager.setPromptPermissionProvider(prompt);
+      manager.setState(path, "read", "denied");
+      manager.setState(path, "readwrite", "prompt");
+      expect(await manager.requestPermission(path, "readwrite")).toBe("denied");
+      expect(prompt).not.toHaveBeenCalled();
+      expect(manager.getState(path, "read")).toBe("denied");
+    });
+
+    it.each(["granted", "denied"] as const)(
+      "should prompt once for simultaneous requests, when the answer is '%s'",
+      async (answer) => {
+        const prompt = vi
+          .fn<PromptPermissionProvider>()
+          .mockResolvedValueOnce(answer)
+          .mockResolvedValue(answer === "granted" ? "denied" : "granted");
+        manager.setPromptPermissionProvider(prompt);
+        expect(
+          await Promise.all([
+            manager.requestPermission(path, "readwrite"),
+            manager.requestPermission(`/${path}`, "readwrite"),
+            manager.requestPermission(path, "readwrite"),
+          ])
+        ).toEqual([answer, answer, answer]);
+        expect(prompt).toHaveBeenCalledOnce();
+      }
+    );
+
+    it("should use answer for 'readwrite' in simultaneous request for 'read'", async () => {
+      const prompt = vi.fn(async () => "granted" as const);
+      manager.setPromptPermissionProvider(prompt);
+      expect(
+        await Promise.all([
+          manager.requestPermission(path, "readwrite"),
+          manager.requestPermission(path, "read"),
+        ])
+      ).toEqual(["granted", "granted"]);
+      expect(prompt).toHaveBeenCalledOnce();
+    });
+
+    it("should prompt separately for different paths at the same time", async () => {
+      const paths: string[] = [];
+      let answer = (_: "granted") => {};
+      const answered = new Promise<"granted">((resolve) => (answer = resolve));
+      manager.setPromptPermissionProvider((_mode, _fs, path) => {
+        paths.push(path);
+        return answered;
+      });
+      const requests = ["a", "b"].map((p) =>
+        manager.requestPermission(p, "read")
+      );
+      await Promise.resolve();
+      expect(paths).toEqual(["a", "b"]);
+      answer("granted");
+      expect(await Promise.all(requests)).toEqual(["granted", "granted"]);
+    });
+
+    it("should keep state, which is set while the prompt is open", async () => {
+      manager.setPromptPermissionProvider(async () => {
+        manager.setState(path, "readwrite", "denied");
+        return "granted" as const;
+      });
+      expect(await manager.requestPermission(path, "readwrite")).toBe("denied");
+      expect(manager.getState(path, "readwrite")).toBe("denied");
+    });
+
+    it("should prompt again after rejected prompt", async () => {
+      manager.setPromptPermissionProvider(async () => {
+        throw new Error("prompt error");
+      });
+      const failed = manager.requestPermission(path, "read");
+      const waiting = manager.requestPermission(path, "read");
+      await expect(failed).rejects.toThrow("prompt error");
+      await expect(waiting).rejects.toThrow("prompt error");
+      manager.setPromptPermissionProvider();
+      expect(await manager.requestPermission(path, "read")).toBe("granted");
     });
   });
 });

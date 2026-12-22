@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   DefaultPermissionsProvider,
+  FileSystem,
   PermissionResolvedState,
 } from "../../../src";
 
@@ -37,6 +38,18 @@ describe("DefaultPermissionsProvider class", () => {
         read: "granted",
         readwrite: "granted",
       });
+    });
+  });
+
+  describe("initial() method with path", () => {
+    it("should return states only for the root", () => {
+      const provider = createProvider("granted", "denied");
+      const fs = new FileSystem();
+      expect(provider.initial(fs, "")).toEqual({
+        read: "granted",
+        readwrite: "denied",
+      });
+      expect(provider.initial(fs, "path")).toBeUndefined();
     });
   });
 

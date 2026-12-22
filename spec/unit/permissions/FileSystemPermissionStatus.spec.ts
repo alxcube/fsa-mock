@@ -46,6 +46,17 @@ describe("FileSystemPermissionStatus class", () => {
     });
   });
 
+  describe("'onchange' getter", () => {
+    it("should return current listener or null", () => {
+      const listener = () => {};
+      expect(status.onchange).toBe(null);
+      status.onchange = listener;
+      expect(status.onchange).toBe(listener);
+      status.onchange = null;
+      expect(status.onchange).toBe(null);
+    });
+  });
+
   describe("'change' event", () => {
     it("should be triggered whenever underlying permission state changes", () => {
       const spy = vi.fn();

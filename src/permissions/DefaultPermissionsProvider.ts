@@ -1,3 +1,4 @@
+import type { FileSystem } from "../file-system";
 import type {
   PermissionResolvedState,
   PermissionsLiteral,
@@ -29,9 +30,14 @@ export class DefaultPermissionsProvider implements PermissionsProvider {
   }
 
   /**
-   * {@inheritDoc}
+   * Returns predefined states for the root, which are inherited by all other paths.
+   *
+   * @param _fs
+   * @param path
    */
-  initial(): PermissionsLiteral {
-    return { read: this.read, readwrite: this.readwrite };
+  initial(_fs?: FileSystem, path = ""): PermissionsLiteral | undefined {
+    if (path === "") {
+      return { read: this.read, readwrite: this.readwrite };
+    }
   }
 }
