@@ -1,6 +1,6 @@
 {
   "name": "fsa-mock",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "type": "module",
   "main": "./dist/fsa-mock.umd.cjs",
   "module": "./dist/fsa-mock.js",
@@ -24,7 +24,7 @@
     "lint": "npm run prettier && eslint ./src",
     "prettier": "prettier --write \"src/**/*.ts\""
   },
-  "files": ["dist/"],
+  "files": ["dist/", "CHANGELOG.md"],
   "description": "File System Access API mock",
   "keywords": ["file system", "file system access", "mock", "test"],
   "author": "Alexander Alexandrov <alxcube@gmail.com>",
