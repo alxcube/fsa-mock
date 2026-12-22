@@ -321,6 +321,26 @@ describe("API class", () => {
       );
     });
 
+    it("should open file and write to it without prompt when only 'readwritePermission' is granted", async () => {
+      const prompt = vi.fn(() => "denied" as const);
+      mock.install({
+        readwritePermission: "granted",
+        promptPermissionProvider: prompt,
+        openFilePickerProvider: () => ["dir/file"],
+        directoryPickerProvider: () => "dir",
+      });
+      setText("dir/file", "old");
+      const [handle] = await showOpenFilePicker();
+      expect(await (await handle.getFile()).text()).toBe("old");
+      await save(handle, "new");
+      expect(getText("dir/file")).toBe("new");
+
+      const directory = await showDirectoryPicker({ mode: "readwrite" });
+      await save(await directory.getFileHandle("a", { create: true }), "a");
+      expect(getText("dir/a")).toBe("a");
+      expect(prompt).not.toHaveBeenCalled();
+    });
+
     it("should save new and existing files without prompt", async () => {
       setText("dir/existing", "old contents");
       const prompt = vi.fn(() => "denied" as const);

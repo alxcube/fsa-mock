@@ -41,6 +41,22 @@ describe("DefaultPermissionsProvider class", () => {
     });
   });
 
+  describe("initial() method without 'read' state", () => {
+    it.each([
+      ["granted", "granted"],
+      ["prompt", "prompt"],
+      ["denied", "prompt"],
+    ] as const)(
+      "should return for 'readwrite' %s 'read' %s",
+      (readwrite, read) => {
+        expect(createProvider(undefined, readwrite).initial()).toEqual({
+          read,
+          readwrite,
+        });
+      }
+    );
+  });
+
   describe("initial() method with path", () => {
     it("should return states only for the root", () => {
       const provider = createProvider("granted", "denied");

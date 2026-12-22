@@ -10,17 +10,26 @@ import type {
  */
 export class DefaultPermissionsProvider implements PermissionsProvider {
   /**
+   * Predefined 'read' permission state.
+   * @private
+   */
+  private readonly read: PermissionState;
+
+  /**
    * DefaultPermissionsProvider constructor.
    *
-   * @param read Predefined 'read' permission state.
+   * @param read Predefined 'read' permission state. By default, it is "granted" if 'readwrite' is "granted", otherwise
+   * it is "prompt".
    * @param readwrite Predefined 'readwrite' permission state.
    * @param resolveTo Permission state to resolve to when requested.
    */
   constructor(
-    private read: PermissionState = "prompt",
+    read?: PermissionState,
     private readwrite: PermissionState = "prompt",
     private resolveTo: PermissionResolvedState = "granted"
-  ) {}
+  ) {
+    this.read = read ?? (readwrite === "granted" ? "granted" : "prompt");
+  }
 
   /**
    * {@inheritDoc}
