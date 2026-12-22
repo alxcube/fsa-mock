@@ -27,7 +27,7 @@ import {
  */
 export interface BootstrapOptions {
   /**
-   * Virtual disk space.
+   * Virtual disk space of local file system.
    * @default Infinity
    */
   diskSize?: number;
@@ -40,12 +40,14 @@ export interface BootstrapOptions {
 
   /**
    * Initial permission state for 'read' mode. Ignored if 'permissionProvider' option is set.
-   * @default "prompt"
+   * @default "granted" if 'readwritePermission' is "granted", otherwise "prompt"
    */
   readPermission?: PermissionState;
 
   /**
-   * Initial permission state for 'readwrite' mode. Ignored if 'permissionProvider' option is set.
+   * Initial permission state for 'readwrite' mode. Ignored if 'permissionProvider' option is set. "granted"
+   * state grants 'read' too, unless 'readPermission' is set. If 'readPermission' is set to "prompt" or "denied", it is
+   * used instead of "granted" for 'readwrite' mode too.
    * @default "prompt"
    */
   readwritePermission?: PermissionState;
@@ -92,9 +94,9 @@ export interface BootstrapOptions {
 }
 
 /**
- * Mock context of File System Access API.
+ * File system and services, which work with it.
  */
-export interface GlobalContext {
+export interface FileSystemContext {
   fileSystem: FileSystem;
   permissionsManager: PermissionsManager;
   permissionsProvider: PermissionsProvider;
@@ -103,8 +105,19 @@ export interface GlobalContext {
   syncAccessHandleFactory: SyncAccessHandleFactory;
   writableFileStreamSinkFactory: WritableFileStreamSinkFactory;
   writableFileStreamFactory: WritableFileStreamFactory;
+}
+
+/**
+ * Mock context of File System Access API. Own services work with local file system.
+ */
+export interface GlobalContext extends FileSystemContext {
   pickersFactory: PickersFactory;
   entryNameValidator: EntryNameValidator;
+
+  /**
+   * Origin private file system. Permissions for its entries are always granted.
+   */
+  opfs: FileSystemContext;
 }
 
 /**
@@ -113,30 +126,64 @@ export interface GlobalContext {
  * @param options
  */
 export function bootstrap(options: BootstrapOptions = {}): GlobalContext {
-  const fileSystem = new FileSystem(options.diskSize);
-
   let permissionsProvider: PermissionsProvider;
   if (options.permissionsProvider) {
     permissionsProvider = options.permissionsProvider;
   } else {
-    const {
-      readPermission = "prompt",
-      readwritePermission = "prompt",
-      resolveToPermission = "granted",
-    } = options;
     permissionsProvider = new DefaultPermissionsProvider(
-      readPermission,
-      readwritePermission,
-      resolveToPermission
+      options.readPermission,
+      options.readwritePermission,
+      options.resolveToPermission
     );
   }
 
+  const entryNameValidator = options.entryNameValidator
+    ? options.entryNameValidator
+    : new DefaultEntryNameValidator(options.invalidCharsRegex);
+
+  const local = createFileSystemContext(
+    new FileSystem(options.diskSize),
+    permissionsProvider,
+    entryNameValidator
+  );
+  local.permissionsManager.setPromptPermissionProvider(
+    options.promptPermissionProvider
+  );
+
+  const opfs = createFileSystemContext(
+    new FileSystem(Infinity, true),
+    new DefaultPermissionsProvider("granted", "granted"),
+    entryNameValidator
+  );
+
+  const pickersFactory = new PickersFactory(
+    local.fileSystem,
+    local.permissionsManager,
+    local.directoryHandleFactory,
+    local.fileHandleFactory
+  );
+  pickersFactory.setDirectoryPickerProvider(options.directoryPickerProvider);
+  pickersFactory.setOpenFilePickerProvider(options.openFilePickerProvider);
+  pickersFactory.setSaveFilePickerProvider(options.saveFilePickerProvider);
+
+  return { ...local, pickersFactory, entryNameValidator, opfs };
+}
+
+/**
+ * Creates services for given file system.
+ *
+ * @param fileSystem
+ * @param permissionsProvider
+ * @param entryNameValidator
+ */
+function createFileSystemContext(
+  fileSystem: FileSystem,
+  permissionsProvider: PermissionsProvider,
+  entryNameValidator: EntryNameValidator
+): FileSystemContext {
   const permissionsManager = new PermissionsManager(
     fileSystem,
     permissionsProvider
-  );
-  permissionsManager.setPromptPermissionProvider(
-    options.promptPermissionProvider
   );
 
   const syncAccessHandleFactory = new SyncAccessHandleFactory(fileSystem);
@@ -157,26 +204,12 @@ export function bootstrap(options: BootstrapOptions = {}): GlobalContext {
     permissionsManager
   );
 
-  const entryNameValidator = options.entryNameValidator
-    ? options.entryNameValidator
-    : new DefaultEntryNameValidator(options.invalidCharsRegex);
-
   const directoryHandleFactory = new DirectoryHandleFactory(
     fileHandleFactory,
     entryNameValidator,
     fileSystem,
     permissionsManager
   );
-
-  const pickersFactory = new PickersFactory(
-    fileSystem,
-    permissionsManager,
-    directoryHandleFactory,
-    fileHandleFactory
-  );
-  pickersFactory.setDirectoryPickerProvider(options.directoryPickerProvider);
-  pickersFactory.setOpenFilePickerProvider(options.openFilePickerProvider);
-  pickersFactory.setSaveFilePickerProvider(options.saveFilePickerProvider);
 
   return {
     fileSystem,
@@ -187,7 +220,5 @@ export function bootstrap(options: BootstrapOptions = {}): GlobalContext {
     writableFileStreamFactory,
     fileHandleFactory,
     directoryHandleFactory,
-    pickersFactory,
-    entryNameValidator,
   };
 }

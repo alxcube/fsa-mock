@@ -3,7 +3,7 @@ import { FileSystem, FileDescriptor, SyncAccessHandle } from "../../../src";
 
 describe("SyncAccessHandle class", () => {
   let fs: FileSystem;
-  let data: Uint8Array;
+  let data: Uint8Array<ArrayBuffer>;
   let descriptor: FileDescriptor;
   let handle: SyncAccessHandle;
 
@@ -13,7 +13,7 @@ describe("SyncAccessHandle class", () => {
     data = new Uint8Array(numbers);
     descriptor = fs.createFile("path/to/file.txt", { size: data.length });
     fs.writeFile(descriptor, data.buffer);
-    handle = new SyncAccessHandle(descriptor, fs, true);
+    handle = new SyncAccessHandle(descriptor, fs);
   });
 
   describe("close() method", () => {
@@ -41,12 +41,12 @@ describe("SyncAccessHandle class", () => {
   });
 
   describe("flush() method", () => {
-    it("should write internal temp file data to file system", () => {
+    it("should keep data, which write() has already put into the file", () => {
       const getFileData = () =>
         new Uint8Array(fs.readFile(descriptor)).slice(0, 5);
       const data = new Uint8Array([4, 3, 2, 1, 0]);
       handle.write(data);
-      expect(getFileData()).not.toEqual(data);
+      expect(getFileData()).toEqual(data);
       handle.flush();
       expect(getFileData()).toEqual(data);
     });
@@ -107,7 +107,7 @@ describe("SyncAccessHandle class", () => {
       const encoder = new TextEncoder();
       const decoder = new TextDecoder();
       fs.writeFile(descriptor, encoder.encode(string).buffer);
-      handle = new SyncAccessHandle(descriptor, fs, true);
+      handle = new SyncAccessHandle(descriptor, fs);
       let accumulated = "";
       let readBytes;
       do {
@@ -142,6 +142,152 @@ describe("SyncAccessHandle class", () => {
     });
   });
 
+  describe("views", () => {
+    it("should read only into bytes covered by given view", () => {
+      const target = new Uint8Array(6).fill(255);
+      expect(handle.read(target.subarray(3), { at: 1 })).toBe(3);
+      expect(target).toEqual(new Uint8Array([255, 255, 255, 1, 2, 3]));
+      expect(handle.read(new DataView(target.buffer, 1, 1))).toBe(1);
+      expect(target).toEqual(new Uint8Array([255, 4, 255, 1, 2, 3]));
+    });
+
+    it("should write only bytes covered by given view", () => {
+      handle.truncate(0);
+      const source = new Uint8Array([10, 20, 30, 40, 50]);
+      expect(handle.write(source.subarray(1, 3))).toBe(2);
+      expect(handle.write(new DataView(source.buffer, 4, 1))).toBe(1);
+      expect(new Uint8Array(fs.readFile(descriptor))).toEqual(
+        new Uint8Array([20, 30, 50])
+      );
+    });
+  });
+
+  describe("file modification", () => {
+    it("should not change file when handle is opened", () => {
+      const { lastModified } = descriptor;
+      new SyncAccessHandle(descriptor, fs).close();
+      expect(new Uint8Array(fs.readFile(descriptor))).toEqual(data);
+      expect(descriptor.lastModified).toBe(lastModified);
+    });
+
+    it("should change file directly without flush()", () => {
+      handle.truncate(2);
+      expect(descriptor.size).toBe(2);
+      handle.write(new Uint8Array([7]), { at: 1 });
+      handle.close();
+      expect(new Uint8Array(fs.readFile(descriptor))).toEqual(
+        new Uint8Array([0, 7])
+      );
+    });
+
+    it("should see changes made to the file outside of handle", () => {
+      fs.writeFile(descriptor, new Uint8Array([9, 8]));
+      const target = new Uint8Array(2);
+      expect(handle.getSize()).toBe(2);
+      expect(handle.read(target)).toBe(2);
+      expect(target).toEqual(new Uint8Array([9, 8]));
+    });
+
+    it("should not depend on written buffer after write()", () => {
+      const source = new Uint8Array([1, 2]);
+      handle.truncate(0);
+      handle.write(source);
+      source.fill(255);
+      expect(new Uint8Array(fs.readFile(descriptor))).toEqual(
+        new Uint8Array([1, 2])
+      );
+    });
+  });
+
+  describe("quota", () => {
+    let limitedFs: FileSystem;
+    let limitedDescriptor: FileDescriptor;
+    let limitedHandle: SyncAccessHandle;
+
+    beforeEach(() => {
+      limitedFs = new FileSystem(10);
+      limitedDescriptor = limitedFs.createFile("file");
+      limitedFs.writeFile(limitedDescriptor, new Uint8Array([1, 2, 3]));
+      limitedHandle = new SyncAccessHandle(limitedDescriptor, limitedFs);
+      limitedHandle.read(new Uint8Array(2));
+    });
+
+    it.each<[string, () => unknown]>([
+      [
+        "write() after the end of disk",
+        () => limitedHandle.write(new Uint8Array(1), { at: 100 }),
+      ],
+      ["too long write()", () => limitedHandle.write(new Uint8Array(9))],
+      ["truncate()", () => limitedHandle.truncate(11)],
+    ])(
+      "should leave data, size and cursor unmodified after failed %s",
+      (_, action) => {
+        expect(action).toThrow(
+          expect.objectContaining({ name: "QuotaExceededError" })
+        );
+        expect(limitedHandle.getSize()).toBe(3);
+        expect(new Uint8Array(limitedFs.readFile(limitedDescriptor))).toEqual(
+          new Uint8Array([1, 2, 3])
+        );
+        limitedHandle.write(new Uint8Array([4]));
+        expect(new Uint8Array(limitedFs.readFile(limitedDescriptor))).toEqual(
+          new Uint8Array([1, 2, 4])
+        );
+      }
+    );
+
+    it("should allow to use the whole disk", () => {
+      limitedHandle.write(new Uint8Array(8));
+      expect(limitedHandle.getSize()).toBe(10);
+      limitedHandle.write(new Uint8Array(10), { at: 0 });
+      expect(limitedHandle.getSize()).toBe(10);
+    });
+
+    it("should throw QuotaExceededError when size can't be allocated on unlimited disk", () => {
+      const action = () =>
+        handle.write(new Uint8Array(1), { at: Number.MAX_SAFE_INTEGER });
+      expect(action).toThrow(
+        expect.objectContaining({ name: "QuotaExceededError" })
+      );
+      expect(handle.getSize()).toBe(255);
+    });
+  });
+
+  describe("integer conversion", () => {
+    it("should truncate fractional arguments", () => {
+      const target = new Uint8Array(1);
+      handle.read(target, { at: 5.9 });
+      expect(target[0]).toBe(5);
+      handle.read(target);
+      expect(target[0]).toBe(6);
+      handle.write(new Uint8Array([100]), { at: 1.9 });
+      handle.write(new Uint8Array([101]));
+      handle.truncate(3.9);
+      expect(handle.getSize()).toBe(3);
+      expect(new Uint8Array(fs.readFile(descriptor))).toEqual(
+        new Uint8Array([0, 100, 101])
+      );
+    });
+
+    it("should use cursor when 'at' option is undefined", () => {
+      const target = new Uint8Array(1);
+      handle.read(target, { at: 5 });
+      handle.read(target, { at: undefined });
+      expect(target[0]).toBe(6);
+    });
+
+    it.each([NaN, Infinity, -1, 2 ** 53])(
+      "should throw TypeError when argument is %s",
+      (value) => {
+        const bytes = new Uint8Array(1);
+        expect(() => handle.read(bytes, { at: value })).toThrow(TypeError);
+        expect(() => handle.write(bytes, { at: value })).toThrow(TypeError);
+        expect(() => handle.truncate(value)).toThrow(TypeError);
+        expect(handle.getSize()).toBe(255);
+      }
+    );
+  });
+
   describe("truncate() method", () => {
     it("should change temp file size to given size", () => {
       expect(descriptor.size).toBe(255);
@@ -158,7 +304,7 @@ describe("SyncAccessHandle class", () => {
       const encodedString = new TextEncoder().encode(string);
       const descriptor = fs.createFile("nulls.txt");
       fs.writeFile(descriptor, encodedString.buffer);
-      const handle = new SyncAccessHandle(descriptor, fs, true);
+      const handle = new SyncAccessHandle(descriptor, fs);
       handle.truncate(encodedString.byteLength + 3);
       handle.flush();
       const decodedString = new TextDecoder().decode(fs.readFile(descriptor));

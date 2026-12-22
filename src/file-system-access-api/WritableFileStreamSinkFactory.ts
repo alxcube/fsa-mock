@@ -1,5 +1,6 @@
 import { WritableFileStreamSink } from "./WritableFileStreamSink";
 import type { FileDescriptor } from "../file-system";
+import { takeLock } from "../file-system/fileLocks";
 import type { SyncAccessHandleFactory } from "./SyncAccessHandleFactory";
 import type { PermissionsManager } from "../permissions";
 
@@ -19,7 +20,9 @@ export class WritableFileStreamSinkFactory {
   ) {}
 
   /**
-   * Creates new WritableFileStreamSink instance.
+   * Creates new WritableFileStreamSink instance, which holds shared lock on the file until it is closed, aborted or
+   * errored.
+   * Throws 'NoModificationAllowedError' DOMException if the file has exclusive lock.
    *
    * @param descriptor
    * @param keepContent
@@ -28,14 +31,15 @@ export class WritableFileStreamSinkFactory {
     descriptor: FileDescriptor,
     keepContent = false
   ): WritableFileStreamSink {
-    const syncAccessHandle = this.syncAccessHandleFactory.create(
+    const temporaryFile = this.syncAccessHandleFactory.createTemporaryFile(
       descriptor,
       keepContent
     );
     return new WritableFileStreamSink(
-      syncAccessHandle,
+      temporaryFile,
       descriptor,
-      this.permissionsManager
+      this.permissionsManager,
+      takeLock(descriptor, "shared")
     );
   }
 }

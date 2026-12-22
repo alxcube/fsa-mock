@@ -32,6 +32,17 @@ export function throwNotAllowedPermissionMode(
 }
 
 /**
+ * Throws 'NoModificationAllowedError' DOMException.
+ *
+ * @param message
+ */
+export function throwNoModificationAllowedError(
+  message = "An attempt was made to modify an object where modifications are not allowed."
+): never {
+  throw new DOMException(message, "NoModificationAllowedError");
+}
+
+/**
  * Throws 'NotFoundError' DOMException.
  *
  * @param message
@@ -40,6 +51,17 @@ export function throwNotFoundError(
   message = "A requested file or directory could not be found at the time an operation was processed."
 ): never {
   throw new DOMException(message, "NotFoundError");
+}
+
+/**
+ * Throws 'QuotaExceededError' DOMException.
+ *
+ * @param message
+ */
+export function throwQuotaExceededError(
+  message = "Not enough free space"
+): never {
+  throw new DOMException(message, "QuotaExceededError");
 }
 
 /**

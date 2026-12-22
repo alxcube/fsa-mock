@@ -1,13 +1,13 @@
-import type { SyncAccessHandle } from "./SyncAccessHandle";
 import type { FileDescriptor } from "../file-system";
+import type { TemporaryFile } from "./TemporaryFile";
 import type { PermissionsManager } from "../permissions";
+import { toUint8Array } from "../utils";
+import { convertWriteChunk } from "./convertWriteChunk";
 
 /**
  * UnderlyingSink implementation for WritableFileStream class.
  */
-export class WritableFileStreamSink
-  implements UnderlyingSink<FileSystemWriteChunkType>
-{
+export class WritableFileStreamSink implements UnderlyingSink<FileSystemWriteChunkType> {
   /**
    * Text encoder.
    * @private
@@ -41,18 +41,20 @@ export class WritableFileStreamSink
   /**
    * WritableFileStreamSink constructor.
    *
-   * @param syncAccessHandle
+   * @param temporaryFile
    * @param descriptor
    * @param permissionsManager
+   * @param releaseLock Callback, which releases the lock on the file when sink can't be used anymore.
    */
   constructor(
-    private syncAccessHandle: SyncAccessHandle,
+    private temporaryFile: TemporaryFile,
     private descriptor: FileDescriptor,
-    private permissionsManager: PermissionsManager
+    private permissionsManager: PermissionsManager,
+    private releaseLock?: () => void
   ) {
     this.textEncoder = new TextEncoder();
     this.cursor = 0;
-    this.fileSize = this.syncAccessHandle.getSize();
+    this.fileSize = this.temporaryFile.getSize();
   }
 
   /**
@@ -63,29 +65,28 @@ export class WritableFileStreamSink
   async write(chunk: FileSystemWriteChunkType): Promise<void> {
     this.ensureNotInErrorState();
     this.ensureNotClosed("Cannot write to a CLOSED writable stream");
-    this.ensureHasWritePermission();
 
     try {
       const writeParams = this.convertToWriteParams(chunk);
 
+      this.ensureHasWritePermission();
+      this.temporaryFile.ensureTargetExists();
       this.validateWriteCommand(writeParams);
 
       switch (writeParams.type) {
-        case "write": {
-          const position =
-            "position" in writeParams
-              ? this.prepareSeekPosition(writeParams.position)
-              : undefined;
-          return this.doWrite(writeParams.data, position);
-        }
+        case "write":
+          return await this.doWrite(
+            writeParams.data!,
+            writeParams.position ?? undefined
+          );
         case "seek":
-          return this.doSeek(this.prepareSeekPosition(writeParams.position));
+          return this.doSeek(writeParams.position!);
         case "truncate":
-          return this.doTruncate(this.prepareTruncateSize(writeParams.size));
+          return this.doTruncate(writeParams.size!);
       }
     } catch (e) {
-      this.error = e;
-      throw e;
+      // Errored stream calls neither close() nor abort() of its sink, so this is the last chance to release the lock.
+      this.fail(e);
     }
   }
 
@@ -94,13 +95,19 @@ export class WritableFileStreamSink
    */
   async close(): Promise<void> {
     this.ensureNotClosed("Cannot close a CLOSED writable stream");
-    this.ensureHasWritePermission();
-    if (this.error) {
-      throw new TypeError("Cannot close a ERRORED writable stream");
+    try {
+      this.ensureHasWritePermission();
+      this.temporaryFile.ensureTargetExists();
+      if (this.error) {
+        throw new TypeError("Cannot close a ERRORED writable stream");
+      }
+      this.temporaryFile.flush();
+    } catch (e) {
+      this.fail(e);
     }
     this.isClosed = true;
-    this.syncAccessHandle.flush();
-    this.syncAccessHandle.close();
+    this.temporaryFile.close();
+    this.releaseLock?.();
   }
 
   /**
@@ -110,8 +117,21 @@ export class WritableFileStreamSink
    * @param reason
    */
   async abort(reason: unknown): Promise<void> {
-    this.syncAccessHandle.close();
+    this.temporaryFile.close();
     this.error = reason;
+    this.releaseLock?.();
+  }
+
+  /**
+   * Puts sink into error state, releases the lock and throws given error.
+   *
+   * @param error
+   * @private
+   */
+  private fail(error: unknown): never {
+    this.error ??= error;
+    this.releaseLock?.();
+    throw error;
   }
 
   /**
@@ -121,13 +141,14 @@ export class WritableFileStreamSink
    * @private
    */
   private convertToWriteParams(chunk: FileSystemWriteChunkType): WriteParams {
-    if (chunk instanceof Blob || typeof chunk === "string") {
-      return { type: "write", data: chunk };
+    const converted = convertWriteChunk(chunk);
+    if (typeof converted === "object" && "type" in converted) {
+      // Blob has 'type' property too.
+      return converted instanceof Blob
+        ? { type: "write", data: converted }
+        : converted;
     }
-    if (typeof chunk === "object" && "type" in chunk) {
-      return chunk;
-    }
-    return { type: "write", data: chunk };
+    return { type: "write", data: converted };
   }
 
   /**
@@ -138,14 +159,14 @@ export class WritableFileStreamSink
    * @private
    */
   private async doWrite(
-    data: BufferSource | Blob | string | unknown,
+    data: BufferSource | Blob | string,
     position = this.cursor
   ) {
-    const buffer = await this.convertToArrayBuffer(data);
-    if (buffer.byteLength + position > this.fileSize) {
-      this.doTruncate(buffer.byteLength + position);
+    const bytes = await this.convertToBytes(data);
+    if (bytes.byteLength + position > this.fileSize) {
+      this.doTruncate(bytes.byteLength + position);
     }
-    const bytesWritten = this.syncAccessHandle.write(buffer, { at: position });
+    const bytesWritten = this.temporaryFile.write(bytes, { at: position });
     this.cursor = position + bytesWritten;
   }
 
@@ -156,7 +177,7 @@ export class WritableFileStreamSink
    * @private
    */
   private doTruncate(size: number) {
-    this.syncAccessHandle.truncate(size);
+    this.temporaryFile.truncate(size);
     if (size < this.cursor) {
       this.cursor = size;
     }
@@ -174,56 +195,21 @@ export class WritableFileStreamSink
   }
 
   /**
-   * Returns ArrayBuffer of given data.
+   * Returns copy of bytes of given data.
    *
    * @param data
    * @private
    */
-  private async convertToArrayBuffer(
-    data: BufferSource | Blob | string | unknown
-  ): Promise<ArrayBuffer> {
+  private async convertToBytes(
+    data: BufferSource | Blob | string
+  ): Promise<Uint8Array> {
     if (data instanceof Blob) {
-      return data.arrayBuffer();
+      return new Uint8Array(await data.arrayBuffer());
     }
     if (typeof data === "string") {
-      return this.textEncoder.encode(data).buffer;
+      return this.textEncoder.encode(data);
     }
-    if (
-      typeof data === "object" &&
-      data !== null &&
-      "buffer" in data &&
-      data.buffer instanceof ArrayBuffer
-    ) {
-      return data.buffer;
-    }
-    if (data instanceof ArrayBuffer) {
-      return data;
-    }
-    return this.textEncoder.encode(String(data)).buffer;
-  }
-
-  /**
-   * Casts argument to valid truncate() size argument.
-   *
-   * @param size
-   * @private
-   */
-  private prepareTruncateSize(size: unknown): number {
-    const numSize = Number(size);
-    if (Number.isNaN(numSize)) {
-      return 0;
-    }
-    return Math.max(0, numSize);
-  }
-
-  /**
-   * Casts argument to valid seek() position argument.
-   *
-   * @param position
-   * @private
-   */
-  private prepareSeekPosition(position: unknown): number {
-    return this.prepareTruncateSize(position);
+    return new Uint8Array(toUint8Array(data));
   }
 
   /**
@@ -232,8 +218,10 @@ export class WritableFileStreamSink
    */
   private ensureHasWritePermission() {
     if (
-      this.permissionsManager.getStatus(this.descriptor.fullPath, "readwrite")
-        .state !== "granted"
+      this.permissionsManager.getState(
+        this.descriptor.fullPath,
+        "readwrite"
+      ) !== "granted"
     ) {
       throw new DOMException(
         "The request is not allowed by the user agent or the platform in the current context.",
@@ -243,7 +231,7 @@ export class WritableFileStreamSink
   }
 
   /**
-   * Checks if given object is in valid WriteParams form.
+   * Checks if given command has the member it requires.
    *
    * @param command
    * @private
@@ -261,10 +249,6 @@ export class WritableFileStreamSink
       if (command.position === undefined || command.position === null) {
         this.throwInvalidParams("seek", "position");
       }
-    } else {
-      throw new TypeError(
-        `Failed to execute 'write' on 'FileSystemWritableFileStream': Failed to read the 'type' property from 'WriteParams': The provided value '${command.type}' is not a valid enum value of type WriteCommandType.`
-      );
     }
   }
 

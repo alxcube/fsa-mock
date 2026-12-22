@@ -172,6 +172,70 @@ describe("FileSystem class", () => {
     });
   });
 
+  describe("createFile() method inside of a file", () => {
+    it.each(["file/child", "file/nested/child"])(
+      "should throw TypeError and create nothing when path is '%s'",
+      (path) => {
+        const descriptor = fs.createFile("file", { size: 1 });
+        expect(() => fs.createFile(path)).toThrow(TypeError);
+        expect(() => fs.getFileDescriptor(path, { create: true })).toThrow(
+          TypeError
+        );
+        expect(fs.getDescendantPaths("")).toEqual(["file"]);
+        expect(fs.getDescriptor("file")).toBe(descriptor);
+        expect(fs.getUsedDiskSpace()).toBe(1);
+      }
+    );
+  });
+
+  describe("paths normalization", () => {
+    const variants = ["/d/f", "d/f", "d//f", "d\\f", "\\d\\f\\", "./x/../d/f/"];
+
+    it.each(variants)("should find entries created at '%s'", (created) => {
+      const file = fs.createFile(created, { size: 3 });
+      expect(file.fullPath).toBe("d/f");
+      expect(fs.isValidDescriptor(file)).toBe(true);
+      expect(fs.getDescendantPaths("")).toEqual(["d", "d/f"]);
+      for (const path of variants) {
+        expect(fs.exists(path)).toBe(true);
+        expect(fs.isFile(path)).toBe(true);
+        expect(fs.getDescriptor(path)).toBe(file);
+        expect(fs.getFileDescriptor(path)).toBe(file);
+        expect(fs.getFileSize(path)).toBe(3);
+        expect(() => fs.createFile(path)).toThrow(TypeError);
+        expect(() => fs.makeDirectory(path)).toThrow(TypeError);
+      }
+    });
+
+    it.each(["d", "d/", "/d", "\\d\\"])(
+      "should create and find directory at '%s'",
+      (path) => {
+        const directory = fs.makeDirectory(path);
+        expect(directory.fullPath).toBe("d");
+        fs.createFile("d/f");
+        expect(fs.isDirectory(path)).toBe(true);
+        expect(fs.getDirectoryDescriptor(path)).toBe(directory);
+        expect(fs.getChildPaths(path)).toEqual(["d/f"]);
+        expect(fs.getDescendantPaths(path)).toEqual(["d/f"]);
+        expect(fs.getChildEntries(path)).toEqual([
+          ["d/f", fs.getDescriptor("d/f")],
+        ]);
+        fs.remove(path, { recursive: true });
+        expect(fs.getDescendantPaths("")).toEqual([]);
+        expect(fs.getUsedDiskSpace()).toBe(0);
+      }
+    );
+
+    it.each(["/", "\\", ".", ".."])("should treat '%s' as root", (path) => {
+      fs.createFile("f");
+      expect(fs.getDirectoryDescriptor(path)).toBe(fs.getDescriptor(""));
+      expect(fs.getChildPaths(path)).toEqual(["f"]);
+      expect(() => fs.remove(path, { recursive: true })).toThrow(TypeError);
+      expect(() => fs.makeDirectory(path)).toThrow(TypeError);
+      expect(() => fs.createFile(path)).toThrow(TypeError);
+    });
+  });
+
   describe("getFileDescriptor() method", () => {
     it("should return file descriptor by given path", () => {
       const path = "file.txt";
@@ -217,6 +281,23 @@ describe("FileSystem class", () => {
       expect(buffer).toBeInstanceOf(ArrayBuffer);
     });
 
+    it("should return copy of file content", () => {
+      new Uint8Array(fs.readFile(descriptor)).fill(255);
+      expect(new Uint8Array(fs.readFile(descriptor))).toEqual(
+        new Uint8Array(1024)
+      );
+    });
+
+    it("should return only requested range of file content", () => {
+      fs.writeFile(descriptor, new Uint8Array([1, 2, 3, 4, 5]));
+      expect(new Uint8Array(fs.readFile(descriptor, 1, 3))).toEqual(
+        new Uint8Array([2, 3])
+      );
+      expect(new Uint8Array(fs.readFile(descriptor, 3, 10))).toEqual(
+        new Uint8Array([4, 5])
+      );
+    });
+
     it("should throw error when file for given descriptor is invalid", () => {
       const fakeDescriptor: FileDescriptor = {
         ...descriptor,
@@ -251,10 +332,27 @@ describe("FileSystem class", () => {
       expect(existingData[size - 1]).toBe(255);
     });
 
+    it("should store copy of given data", () => {
+      fs.writeFile(descriptor, data);
+      view.fill(1);
+      const contents = new Uint8Array(fs.readFile(descriptor));
+      expect(contents[0]).toBe(0);
+      expect(contents[size - 1]).toBe(255);
+    });
+
+    it("should store only bytes covered by given view", () => {
+      const bytes = new Uint8Array([1, 2, 3, 4, 5]);
+      fs.writeFile(descriptor, bytes.subarray(1, 3));
+      expect(new Uint8Array(fs.readFile(descriptor))).toEqual(
+        new Uint8Array([2, 3])
+      );
+      expect(descriptor.size).toBe(2);
+    });
+
     it("should update size property of file descriptor", () => {
       expect(descriptor.size).toBe(1024);
       const newData = new Uint8Array(10);
-      fs.writeFile(descriptor, newData);
+      fs.writeFile(descriptor, newData.buffer);
       expect(descriptor.size).toBe(10);
     });
 
@@ -273,6 +371,23 @@ describe("FileSystem class", () => {
         expect(e).toBeInstanceOf(DOMException);
         expect((e as DOMException).name).toBe("NotFoundError");
       }
+    });
+  });
+
+  describe("getAvailableSpace() method", () => {
+    it("should return free disk space including space occupied by given file", () => {
+      const descriptor = limitedFs.createFile("file", { size: 12 });
+      limitedFs.createFile("other", { size: 100 });
+      expect(limitedFs.getAvailableSpace(descriptor)).toBe(412);
+      expect(fs.getAvailableSpace(fs.createFile("file"))).toBe(Infinity);
+    });
+
+    it("should throw NotFoundError DOMException when file was removed", () => {
+      const descriptor = fs.createFile("file");
+      fs.remove("file");
+      expect(() => fs.getAvailableSpace(descriptor)).toThrow(
+        expect.objectContaining({ name: "NotFoundError" })
+      );
     });
   });
 

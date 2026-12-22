@@ -1,16 +1,15 @@
 import { Handle } from "./Handle";
-import { basename, isSubPath, pathSegments, relativePath } from "../utils";
+import { basename, normalizePath, pathSegments } from "../utils";
 import type { FileHandle } from "./FileHandle";
 import type {
   DirectoryDescriptor,
-  FileDescriptor,
   FileSystem,
   EntryNameValidator,
 } from "../file-system";
+import { isLocked } from "../file-system/fileLocks";
 import {
-  throwNotAllowedError,
+  throwNoModificationAllowedError,
   throwNotFoundError,
-  throwTypeMismatchError,
 } from "../errorHelpers";
 import type { DirectoryHandleFactory } from "./DirectoryHandleFactory.ts";
 import type { FileHandleFactory } from "./FileHandleFactory.ts";
@@ -27,7 +26,7 @@ export class DirectoryHandle
    * Directory descriptor.
    * @protected
    */
-  protected declare descriptor: DirectoryDescriptor;
+  declare protected descriptor: DirectoryDescriptor;
 
   /**
    * {@inheritDoc}
@@ -78,7 +77,7 @@ export class DirectoryHandle
    * {@inheritDoc}
    */
   keys(): AsyncIterableIterator<string> {
-    return this.createChildsAsyncIterable((name) => Promise.resolve(name));
+    return this.createChildsAsyncIterable((name) => name);
   }
 
   /**
@@ -98,13 +97,10 @@ export class DirectoryHandle
   entries(): AsyncIterableIterator<
     [string, FileSystemDirectoryHandle | FileSystemFileHandle]
   > {
-    const valueGetter = async (name: string) => {
-      const child = await this.createChildEntry(name);
-      return child
-        ? ([name, child] as [string, FileHandle | DirectoryHandle])
-        : undefined;
-    };
-    return this.createChildsAsyncIterable(valueGetter);
+    return this.createChildsAsyncIterable((name) => [
+      name,
+      this.createChildEntry(name),
+    ]);
   }
 
   /**
@@ -115,14 +111,17 @@ export class DirectoryHandle
     options: FileSystemGetDirectoryOptions = {}
   ): Promise<DirectoryHandle> {
     const { create = false } = options;
-    const path = await this.prepareHandlePath(name, create, false);
+    this.validateEntryName(name, false);
+    await this.ensurePermissionGranted(create ? "readwrite" : "read");
+    this.ensureCurrentEntryExists();
+    const path = this.getChildPath(name);
     const descriptor = this.fileSystem.getDirectoryDescriptor(path, { create });
 
     if (!descriptor) {
       throwNotFoundError();
     }
 
-    return this.createDirectoryHandle(descriptor);
+    return this.directoryHandleFactory.create(descriptor);
   }
 
   /**
@@ -133,14 +132,17 @@ export class DirectoryHandle
     options: FileSystemGetFileOptions = {}
   ): Promise<FileHandle> {
     const { create = false } = options;
-    const path = await this.prepareHandlePath(name, create, true);
+    this.validateEntryName(name, true);
+    await this.ensurePermissionGranted(create ? "readwrite" : "read");
+    this.ensureCurrentEntryExists();
+    const path = this.getChildPath(name);
     const descriptor = this.fileSystem.getFileDescriptor(path, { create });
 
     if (!descriptor) {
       throwNotFoundError();
     }
 
-    return this.createFileHandle(descriptor);
+    return this.fileHandleFactory.create(descriptor);
   }
 
   /**
@@ -151,12 +153,13 @@ export class DirectoryHandle
     options: FileSystemRemoveOptions = {}
   ): Promise<void> {
     this.validateEntryName(name, true, true);
+    await this.ensurePermissionGranted("readwrite");
     this.ensureCurrentEntryExists();
-    await this.ensurePermissionGranted("readwrite", true);
     const path = this.getChildPath(name);
     if (!this.fileSystem.exists(path)) {
       throwNotFoundError();
     }
+    this.ensureNotLocked(path);
     const { recursive = false } = options;
     this.fileSystem.remove(path, { recursive });
   }
@@ -165,122 +168,48 @@ export class DirectoryHandle
    * {@inheritDoc}
    */
   async resolve(possibleDescendant: Handle): Promise<string[] | null> {
-    const descriptor = possibleDescendant.getDescriptor();
-    if (
-      !this.fileSystem.isValidDescriptor(descriptor) ||
-      descriptor.fullPath.length < this.descriptor.fullPath.length
-    ) {
-      return null;
-    }
-    if (this.descriptor.fullPath == descriptor.fullPath) {
-      return [];
-    }
-    if (isSubPath(descriptor.fullPath, this.descriptor.fullPath)) {
-      return pathSegments(
-        relativePath(descriptor.fullPath, this.descriptor.fullPath)
-      );
-    }
-    return null;
+    return this.getRelativePathSegments(possibleDescendant);
   }
 
   /**
-   * Performs commons steps to get and validate child entry path.
-   *
-   * @param name Child entry name.
-   * @param create Create entry if it doesn't exist.
-   * @param isFileHandle Treat path as file path.
-   * @private
-   */
-  private async prepareHandlePath(
-    name: string,
-    create = false,
-    isFileHandle = false
-  ): Promise<string> {
-    this.validateEntryName(name, isFileHandle);
-    this.ensureCurrentEntryExists();
-    const mode = create ? "readwrite" : "read";
-    await this.ensurePermissionGranted(mode, create);
-
-    const path = this.getChildPath(name);
-
-    if (!create && !this.fileSystem.exists(path)) {
-      throwNotFoundError();
-    }
-
-    if (
-      (!isFileHandle && this.fileSystem.isFile(path)) ||
-      (isFileHandle && this.fileSystem.isDirectory(path))
-    ) {
-      throwTypeMismatchError();
-    }
-
-    return path;
-  }
-
-  /**
-   * Checks if current handle has granted permission of given mode and throws 'NotAllowedError' DOMException if it hasn't.
-   *
-   * @param mode
-   * @param request Permission should be prompted if current permission state is 'prompt".
-   * @private
-   */
-  private async ensurePermissionGranted(
-    mode: FileSystemPermissionMode,
-    request = false
-  ) {
-    let state;
-    if (request) {
-      state = await this.requestPermission({ mode });
-    } else {
-      state = await this.queryPermission({ mode });
-    }
-    if (state !== "granted") {
-      throwNotAllowedError();
-    }
-  }
-
-  /**
-   * Checks if current DirectoryDescriptor still exists in file system and throws 'NotFoundError' DOMException if it doesnt'.
+   * Checks if directory exists at the path of current handle and throws 'NotFoundError' DOMException if there is no entry
+   * or if the path is occupied by file.
    * @private
    */
   private ensureCurrentEntryExists() {
-    if (!this.fileSystem.isValidDescriptor(this.descriptor)) {
+    if (!this.fileSystem.isDirectory(this.descriptor.fullPath)) {
       throwNotFoundError();
     }
   }
 
   /**
-   * Returns array of names of current handle's children entries.
+   * Throws 'NoModificationAllowedError' DOMException if given path is path of locked file or of directory, which contains
+   * locked files at any level.
+   *
+   * @param path
    * @private
    */
-  private getChildNames(): string[] {
-    return this.fileSystem
-      .getChildPaths(this.descriptor.fullPath)
-      .map(basename);
+  private ensureNotLocked(path: string) {
+    const paths = [path, ...this.fileSystem.getDescendantPaths(path)];
+    for (const entryPath of paths) {
+      const descriptor = this.fileSystem.getDescriptor(entryPath);
+      if (descriptor?.type === "file" && isLocked(descriptor)) {
+        throwNoModificationAllowedError();
+      }
+    }
   }
 
   /**
-   * Creates handle for child file system entry.
+   * Creates handle for existing child file system entry.
    *
    * @param name
    * @private
    */
-  private async createChildEntry(
-    name: string
-  ): Promise<FileHandle | DirectoryHandle | undefined> {
-    this.ensureCurrentEntryExists();
-    await this.ensurePermissionGranted("read", false);
-    const path = this.getChildPath(name);
-    const descriptor = this.fileSystem.getDescriptor(path);
-
-    if (!descriptor) {
-      return;
-    }
-
-    if (descriptor.type === "file") {
-      return this.createFileHandle(descriptor as FileDescriptor);
-    }
-    return this.createDirectoryHandle(descriptor as DirectoryDescriptor);
+  private createChildEntry(name: string): FileHandle | DirectoryHandle {
+    const descriptor = this.fileSystem.getDescriptor(this.getChildPath(name))!;
+    return descriptor.type === "file"
+      ? this.fileHandleFactory.create(descriptor)
+      : this.directoryHandleFactory.create(descriptor);
   }
 
   /**
@@ -291,36 +220,6 @@ export class DirectoryHandle
    */
   private getChildPath(name: string): string {
     return [...pathSegments(this.descriptor.fullPath), name].join("/");
-  }
-
-  /**
-   * Creates FileHandle for child file.
-   *
-   * @param descriptor
-   * @private
-   */
-  private createFileHandle(descriptor: FileDescriptor): FileHandle {
-    this.permissionsManager.duplicate(
-      this.descriptor.fullPath,
-      descriptor.fullPath
-    );
-    return this.fileHandleFactory.create(descriptor);
-  }
-
-  /**
-   * Creates DirectoryHandle for child directory.
-   *
-   * @param descriptor
-   * @private
-   */
-  private createDirectoryHandle(
-    descriptor: DirectoryDescriptor
-  ): DirectoryHandle {
-    this.permissionsManager.duplicate(
-      this.descriptor.fullPath,
-      descriptor.fullPath
-    );
-    return this.directoryHandleFactory.create(descriptor);
   }
 
   /**
@@ -370,7 +269,9 @@ export class DirectoryHandle
       : isFileName
         ? "getFileHandle"
         : "getDirectoryHandle";
-    if (!this.entryNameValidator.isValidName(name, isFileName)) {
+    // Whatever the validator allows, the name must stay single segment of normalized path.
+    const isSegment = !!name && basename(normalizePath(name)) === name;
+    if (!isSegment || !this.entryNameValidator.isValidName(name, isFileName)) {
       throw new TypeError(
         `Failed to execute '${methodName}' on 'FileSystemDirectoryHandle': Name is not allowed.`
       );
@@ -378,31 +279,51 @@ export class DirectoryHandle
   }
 
   /**
-   * Creates async iterable iterator for child entries.
+   * Creates async iterable iterator for child entries. The list of entries is taken on the first step, so iteration
+   * always ends, even if new entries are created on every step. Entries, which don't exist at the moment of their step,
+   * are skipped.
    *
-   * @param valueGetter Iterator value getter function.
+   * @param valueGetter Function, which creates iterator value for the name of existing child entry.
    * @private
    */
   private createChildsAsyncIterable<T>(
-    valueGetter: (name: string) => Promise<T | undefined>
+    valueGetter: (name: string) => T
   ): AsyncIterableIterator<T> {
-    const childNames = this.getChildNames();
-    let index = 0;
-    const doneResult = { done: true, value: undefined } as const;
+    let childPaths: Iterator<string> | undefined;
+    let isFinished = false;
+    let ongoingStep: Promise<unknown> = Promise.resolve();
+
+    const getNextResult = async (): Promise<IteratorResult<T, undefined>> => {
+      if (!isFinished) {
+        // As WebIDL requires, iterator is finished not only after the last entry, but after rejection too.
+        isFinished = true;
+        await this.ensurePermissionGranted("read");
+        this.ensureCurrentEntryExists();
+        childPaths ??= this.fileSystem
+          .getChildPaths(this.descriptor.fullPath)
+          .values();
+        let next = childPaths.next();
+        while (!next.done && !this.fileSystem.exists(next.value)) {
+          next = childPaths.next();
+        }
+        if (!next.done) {
+          const value = valueGetter(basename(next.value));
+          isFinished = false;
+          return { done: false, value };
+        }
+      }
+      return { done: true, value: undefined };
+    };
+
     return {
       [Symbol.asyncIterator]() {
         return this;
       },
-      async next() {
-        if (index >= childNames.length) {
-          return doneResult;
-        }
-        const name = childNames[index++];
-        const value = await valueGetter(name);
-        if (!value) {
-          return doneResult;
-        }
-        return { done: false, value };
+      next() {
+        // Overlapping calls are queued.
+        const step = ongoingStep.then(getNextResult, getNextResult);
+        ongoingStep = step;
+        return step;
       },
     };
   }

@@ -8,6 +8,25 @@ export function pathSegments(path: string): string[] {
 }
 
 /**
+ * Returns path in the form used by FileSystem: segments are joined by single slashes, without leading and trailing ones.
+ * Backslashes are treated as slashes. "." and ".." segments are resolved, and ".." at the root stays at the root, as in
+ * POSIX. So all paths, which point to the same entry, are normalized to the same string.
+ *
+ * @param path
+ */
+export function normalizePath(path: string): string {
+  const normalized: string[] = [];
+  for (const segment of pathSegments(path)) {
+    if (segment === "..") {
+      normalized.pop();
+    } else if (segment !== ".") {
+      normalized.push(segment);
+    }
+  }
+  return normalized.join("/");
+}
+
+/**
  * Returns base name of path string.
  *
  * @param path
@@ -102,8 +121,8 @@ export interface CopyArrayBufferOptions {
  * @param options
  */
 export function copyArrayBuffer(
-  source: ArrayBuffer,
-  destination: ArrayBuffer,
+  source: ArrayBufferLike,
+  destination: ArrayBufferLike,
   options: CopyArrayBufferOptions = {}
 ): number {
   const {
@@ -150,24 +169,34 @@ export function copyArrayBuffer(
 }
 
 /**
+ * Returns Uint8Array over exactly the same bytes, which are covered by given BufferSource. The bytes are not copied.
+ *
+ * @param source
+ */
+export function toUint8Array(source: AllowSharedBufferSource): Uint8Array {
+  return ArrayBuffer.isView(source)
+    ? new Uint8Array(source.buffer, source.byteOffset, source.byteLength)
+    : new Uint8Array(source);
+}
+
+/**
  * Concatenates multiple BufferSource's into single ArrayBuffer.
  *
  * @param bufferSources
  */
-export function concatArrayBuffers(bufferSources: BufferSource[]): ArrayBuffer {
-  const buffers = bufferSources.map((source) =>
-    "buffer" in source ? source.buffer : source
+export function concatArrayBuffers(
+  bufferSources: AllowSharedBufferSource[]
+): ArrayBuffer {
+  const chunks = bufferSources.map(toUint8Array);
+  const result = new Uint8Array(
+    chunks.reduce((total, chunk) => total + chunk.byteLength, 0)
   );
-  return buffers.reduce((concatenated, buffer) => {
-    const targetBuffer = new ArrayBuffer(
-      concatenated.byteLength + buffer.byteLength
-    );
-    copyArrayBuffer(concatenated, targetBuffer);
-    copyArrayBuffer(buffer, targetBuffer, {
-      destinationOffset: concatenated.byteLength,
-    });
-    return targetBuffer;
-  }, new ArrayBuffer(0));
+  let offset = 0;
+  for (const chunk of chunks) {
+    result.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return result.buffer;
 }
 
 /**
@@ -182,4 +211,41 @@ export function appendNullBytes(
 ): ArrayBuffer {
   const nullBytes = new Uint8Array(count).fill(0x00);
   return concatArrayBuffers([buffer, nullBytes]);
+}
+
+/**
+ * Converts value to integer in the same way as WebIDL does for `unsigned long long` arguments: fractional part is
+ * dropped, not finite values become 0 and other values are wrapped modulo 2^64.
+ * Throws TypeError if value is not convertible to number.
+ *
+ * @param value
+ */
+export function toUnsignedLongLong(value: unknown): number {
+  const integer = Math.trunc(+(value as number));
+  if (!Number.isFinite(integer)) {
+    return 0;
+  }
+  const modulus = 2 ** 64;
+  const remainder = integer % modulus;
+  if (remainder < 0) {
+    // The last modulo is for small negative values: 2^64 - 1 is not representable and is rounded to 2^64.
+    return (remainder + modulus) % modulus;
+  }
+  // Addition turns -0 into 0.
+  return remainder + 0;
+}
+
+/**
+ * Converts value to integer in the same way as WebIDL does for `[EnforceRange] unsigned long long` arguments: fractional
+ * part is dropped, and TypeError is thrown if value is not finite or is out of range from 0 to 2^53 - 1.
+ *
+ * @param value
+ */
+export function enforceUnsignedLongLong(value: unknown): number {
+  const integer = Math.trunc(+(value as number));
+  if (!(integer >= 0 && integer <= Number.MAX_SAFE_INTEGER)) {
+    throw new TypeError("Value is outside the 'unsigned long long' range.");
+  }
+  // Addition turns -0 into 0.
+  return integer + 0;
 }

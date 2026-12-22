@@ -5,6 +5,7 @@ import { throwNotFoundError } from "../errorHelpers";
 import type { SyncAccessHandleFactory } from "./SyncAccessHandleFactory";
 import type { WritableFileStreamFactory } from "./WritableFileStreamFactory";
 import type { PermissionsManager } from "../permissions";
+import { getFileType } from "./fileType";
 
 /**
  * FileSystemFileHandle mock class.
@@ -14,7 +15,7 @@ export class FileHandle extends Handle implements FileSystemFileHandle {
    * File descriptor.
    * @protected
    */
-  protected declare descriptor: FileDescriptor;
+  declare protected descriptor: FileDescriptor;
 
   /**
    * {@inheritDoc}
@@ -54,21 +55,28 @@ export class FileHandle extends Handle implements FileSystemFileHandle {
    * {@inheritDoc}
    */
   async getFile(): Promise<File> {
-    this.ensureFileExists();
-    await this.ensureHasPermission();
-    const buffer = this.fileSystem.readFile(this.descriptor);
+    await this.ensurePermissionGranted("read");
+    const descriptor = this.locateFile();
+    const buffer = this.fileSystem.readFile(descriptor);
     return new File([buffer], this.name, {
-      lastModified: this.descriptor.lastModified,
+      lastModified: descriptor.lastModified,
+      type: getFileType(this.name),
     });
   }
 
   /**
-   * {@inheritDoc}
+   * Creates sync access handle. Rejects with 'InvalidStateError' DOMException if the file is not in origin private file
+   * system. Unlike in browsers, the method is available not only in dedicated workers.
    */
   async createSyncAccessHandle(): Promise<SyncAccessHandle> {
-    this.ensureFileExists();
-    await this.ensureHasPermission(true);
-    return this.syncAccessHandleFactory.create(this.descriptor, true);
+    await this.ensurePermissionGranted("readwrite");
+    if (!this.fileSystem.isOriginPrivate) {
+      throw new DOMException(
+        "Sync access handles can be created only for files in the origin private file system.",
+        "InvalidStateError"
+      );
+    }
+    return this.syncAccessHandleFactory.create(this.locateFile());
   }
 
   /**
@@ -77,21 +85,23 @@ export class FileHandle extends Handle implements FileSystemFileHandle {
   async createWritable(
     options?: FileSystemCreateWritableOptions
   ): Promise<FileSystemWritableFileStream> {
-    this.ensureFileExists();
-    await this.ensureHasPermission(true);
+    await this.ensurePermissionGranted("readwrite");
     return this.writableFileStreamFactory.create(
-      this.descriptor,
+      this.locateFile(),
       options?.keepExistingData
     );
   }
 
   /**
-   * Checks if file of current handle exists and throws 'NotFoundError' DOMException if it doesn't.
+   * Returns descriptor of the file, which currently exists at the path of this handle. Throws 'NotFoundError'
+   * DOMException if there is no file or if the path is occupied by directory.
    * @private
    */
-  private ensureFileExists() {
-    if (!this.fileSystem.isFile(this.descriptor.fullPath)) {
+  private locateFile(): FileDescriptor {
+    const descriptor = this.fileSystem.getDescriptor(this.descriptor.fullPath);
+    if (descriptor?.type !== "file") {
       throwNotFoundError();
     }
+    return descriptor;
   }
 }

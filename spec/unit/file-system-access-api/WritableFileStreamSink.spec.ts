@@ -2,11 +2,13 @@ import { beforeEach, describe, it, expect, vi } from "vitest";
 import {
   FileDescriptor,
   FileSystem,
-  SyncAccessHandle,
+  TemporaryFile,
   WritableFileStreamSink,
   PermissionsManager,
   PermissionsProvider,
   DefaultPermissionsProvider,
+  SyncAccessHandleFactory,
+  WritableFileStreamSinkFactory,
 } from "../../../src";
 
 describe("WritableFileStreamSink class", () => {
@@ -14,7 +16,7 @@ describe("WritableFileStreamSink class", () => {
   let permissionsProvider: PermissionsProvider;
   let permissionsManager: PermissionsManager;
   let descriptor: FileDescriptor;
-  let syncAccessHandle: SyncAccessHandle;
+  let temporaryFile: TemporaryFile;
   let sink: WritableFileStreamSink;
 
   beforeEach(() => {
@@ -27,9 +29,9 @@ describe("WritableFileStreamSink class", () => {
     permissionsManager = new PermissionsManager(fs, permissionsProvider);
     descriptor = fs.createFile("file.txt");
     fs.writeFile(descriptor, new ArrayBuffer(10));
-    syncAccessHandle = new SyncAccessHandle(descriptor, fs, true);
+    temporaryFile = new TemporaryFile(descriptor, fs, true);
     sink = new WritableFileStreamSink(
-      syncAccessHandle,
+      temporaryFile,
       descriptor,
       permissionsManager
     );
@@ -140,7 +142,7 @@ describe("WritableFileStreamSink class", () => {
 
     it("should truncate file to larger size when there's not enough memory in file to accept new chunk", async () => {
       await sink.write({ type: "truncate", size: 2 });
-      const spy = vi.spyOn(syncAccessHandle, "truncate");
+      const spy = vi.spyOn(temporaryFile, "truncate");
       await sink.write(new Uint8Array([1, 2, 3, 4]));
       expect(spy).toHaveBeenCalledWith(4);
     });
@@ -158,18 +160,42 @@ describe("WritableFileStreamSink class", () => {
 
     it("should write stringified data when data is not BufferSource, Blob or string", async () => {
       await sink.write({ type: "truncate", size: 0 });
-      // eslint-disable-next-line @typescript-eslint/ban-ts-comment
-      // @ts-ignore
-      await sink.write({});
-      // eslint-disable-next-line @typescript-eslint/ban-ts-comment
-      // @ts-ignore
-      await sink.write([1, 2, 3]);
+      // Primitive chunks and any 'data' of 'write' command are converted to strings.
+      const chunks = [
+        5,
+        true,
+        { type: "write", data: {} },
+        { type: "write", data: [1, 2, 3] },
+      ];
+      for (const chunk of chunks) {
+        await sink.write(chunk as FileSystemWriteChunkType);
+      }
 
       await sink.close();
 
       const contents = new TextDecoder().decode(fs.readFile(descriptor));
-      expect(contents).toBe("[object Object]1,2,3");
+      expect(contents).toBe("5true[object Object]1,2,3");
     });
+
+    it.each<[string, unknown]>([
+      ["object without type", {}],
+      ["array", [1, 2]],
+      ["null", null],
+      ["undefined", undefined],
+      ["symbol", Symbol()],
+      ["command with not convertible size", { type: "seek", size: BigInt(1) }],
+    ])(
+      "should throw TypeError and leave file unmodified when chunk is %s",
+      async (_, chunk) => {
+        await expect(
+          sink.write(chunk as FileSystemWriteChunkType)
+        ).rejects.toThrow(TypeError);
+        await expect(sink.close()).rejects.toThrow(TypeError);
+        expect(new Uint8Array(fs.readFile(descriptor))).toEqual(
+          new Uint8Array(10)
+        );
+      }
+    );
 
     it("should throw 'NotAllowedError' DOMException when permission is not 'granted'", async () => {
       permissionsManager.setState(descriptor.fullPath, "readwrite", "prompt");
@@ -182,6 +208,13 @@ describe("WritableFileStreamSink class", () => {
       }
     });
 
+    it("should convert chunk before checking permission", async () => {
+      permissionsManager.setState(descriptor.fullPath, "readwrite", "prompt");
+      await expect(sink.write({} as FileSystemWriteChunkType)).rejects.toThrow(
+        TypeError
+      );
+    });
+
     it("should throw 'QuotaExceededError` DOMException when there is not enough space on disk", async () => {
       try {
         await sink.write({ type: "truncate", size: 1001 });
@@ -192,43 +225,72 @@ describe("WritableFileStreamSink class", () => {
       }
     });
 
-    it("should throw TypeError when 'data' prop of 'write' command is undefined or null", () => {
+    it.each<[string, FileSystemWriteChunkType]>([
+      ["write", { type: "write", data: new Uint8Array(1), position: 2000 }],
+      ["truncate", { type: "truncate", size: 2000 }],
+    ])(
+      "should leave data, size and cursor unmodified after failed %s",
+      async (_, chunk) => {
+        await sink.write(new Uint8Array([1, 2]));
+        await expect(sink.write(chunk)).rejects.toMatchObject({
+          name: "QuotaExceededError",
+        });
+        expect(temporaryFile.getSize()).toBe(10);
+        // Sink is errored, so neither writing nor closing is possible.
+        await expect(sink.write("a")).rejects.toMatchObject({
+          name: "QuotaExceededError",
+        });
+        await expect(sink.close()).rejects.toThrow(TypeError);
+        temporaryFile.flush();
+        expect(new Uint8Array(fs.readFile(descriptor))).toEqual(
+          new Uint8Array([1, 2, 0, 0, 0, 0, 0, 0, 0, 0])
+        );
+      }
+    );
+
+    it("should throw TypeError when 'data' prop of 'write' command is undefined or null", async () => {
       // eslint-disable-next-line @typescript-eslint/ban-ts-comment
       // @ts-ignore
-      expect(() => sink.write({ type: "write" })).rejects.toThrow(TypeError);
-      // eslint-disable-next-line @typescript-eslint/ban-ts-comment
-      // @ts-ignore
-      expect(() => sink.write({ type: "write", data: null })).rejects.toThrow(
+      await expect(() => sink.write({ type: "write" })).rejects.toThrow(
         TypeError
       );
+      await expect(() =>
+        // eslint-disable-next-line @typescript-eslint/ban-ts-comment
+        // @ts-ignore
+        sink.write({ type: "write", data: null })
+      ).rejects.toThrow(TypeError);
     });
 
-    it("should throw TypeError when 'size' prop of 'truncate' command is undefined or null", () => {
+    it("should throw TypeError when 'size' prop of 'truncate' command is undefined or null", async () => {
       // eslint-disable-next-line @typescript-eslint/ban-ts-comment
       // @ts-ignore
-      expect(() => sink.write({ type: "truncate" })).rejects.toThrow(TypeError);
-      expect(() =>
+      await expect(() => sink.write({ type: "truncate" })).rejects.toThrow(
+        TypeError
+      );
+      await expect(() =>
         // eslint-disable-next-line @typescript-eslint/ban-ts-comment
         // @ts-ignore
         sink.write({ type: "truncate", size: null })
       ).rejects.toThrow(TypeError);
     });
 
-    it("should throw TypeError when 'position' prop of 'seek' command is undefined or null", () => {
+    it("should throw TypeError when 'position' prop of 'seek' command is undefined or null", async () => {
       // eslint-disable-next-line @typescript-eslint/ban-ts-comment
       // @ts-ignore
-      expect(() => sink.write({ type: "seek" })).rejects.toThrow(TypeError);
+      await expect(() => sink.write({ type: "seek" })).rejects.toThrow(
+        TypeError
+      );
 
-      expect(() =>
+      await expect(() =>
         // eslint-disable-next-line @typescript-eslint/ban-ts-comment
         // @ts-ignore
         sink.write({ type: "seek", position: null })
       ).rejects.toThrow(TypeError);
     });
 
-    it("should throw TypeError when object is not Blob and it's 'type' prop is other than 'write', 'seek' or 'truncate'", () => {
+    it("should throw TypeError when object is not Blob and it's 'type' prop is other than 'write', 'seek' or 'truncate'", async () => {
       // @ts-expect-error TypeError
-      expect(() => sink.write({ type: "something" })).rejects.toThrow(
+      await expect(() => sink.write({ type: "something" })).rejects.toThrow(
         TypeError
       );
     });
@@ -250,16 +312,16 @@ describe("WritableFileStreamSink class", () => {
 
     it("should throw TypeError when called after sink is closed", async () => {
       await sink.close();
-      expect(() => sink.write({ type: "seek", position: 0 })).rejects.toThrow(
-        TypeError
-      );
+      await expect(() =>
+        sink.write({ type: "seek", position: 0 })
+      ).rejects.toThrow(TypeError);
     });
   });
 
   describe("close() method", () => {
-    it("should call close() and flush() methods on sync access handle", async () => {
-      const closeSpy = vi.spyOn(syncAccessHandle, "close");
-      const flushSpy = vi.spyOn(syncAccessHandle, "flush");
+    it("should call close() and flush() methods on temporary file", async () => {
+      const closeSpy = vi.spyOn(temporaryFile, "close");
+      const flushSpy = vi.spyOn(temporaryFile, "flush");
       await sink.close();
       expect(closeSpy).toHaveBeenCalled();
       expect(flushSpy).toHaveBeenCalled();
@@ -267,18 +329,30 @@ describe("WritableFileStreamSink class", () => {
 
     it("should throw TypeError when called after sink is closed", async () => {
       await sink.close();
-      expect(() => sink.close()).rejects.toThrow(TypeError);
+      await expect(() => sink.close()).rejects.toThrow(TypeError);
     });
   });
 
   describe("abort() method", () => {
+    it("should not change file when aborted without reason", async () => {
+      sink = new WritableFileStreamSinkFactory(
+        new SyncAccessHandleFactory(fs),
+        permissionsManager
+      ).create(descriptor);
+      await sink.write("a");
+      await sink.abort(undefined);
+      await expect(sink.write("b")).rejects.toThrow();
+      await expect(sink.close()).rejects.toThrow();
+      expect(fs.readFile(descriptor).byteLength).toBe(10);
+    });
+
     it("should put sink into error state", async () => {
       const error = new Error("test sink error");
       await sink.abort(error);
-      expect(() => sink.write({ type: "truncate", size: 10 })).rejects.toThrow(
-        error
-      );
-      expect(() => sink.close()).rejects.toThrow(TypeError);
+      await expect(() =>
+        sink.write({ type: "truncate", size: 10 })
+      ).rejects.toThrow(error);
+      await expect(() => sink.close()).rejects.toThrow(TypeError);
     });
   });
 });

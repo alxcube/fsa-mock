@@ -2,14 +2,17 @@ import type { FileSystem } from "../file-system";
 import type { PermissionsManager } from "../permissions";
 import {
   throwAbortError,
-  throwNotAllowedError,
   throwNotFoundError,
   throwTypeMismatchError,
 } from "../errorHelpers.ts";
 import type { FileHandle } from "./FileHandle.ts";
 import type { DirectoryHandleFactory } from "./DirectoryHandleFactory.ts";
 import type { FileHandleFactory } from "./FileHandleFactory.ts";
-import { dirname } from "../utils.ts";
+import { dirname, normalizePath } from "../utils.ts";
+import {
+  validateDirectoryPickerOptions,
+  validateFilePickerOptions,
+} from "./pickerOptions.ts";
 
 /**
  * Directory picker value provider.
@@ -19,7 +22,6 @@ export interface DirectoryPickerProvider {
    * Callback which should return full directory path to emulate user selection of given directory.
    * To emulate user dialog abortion, return undefined from callback.
    * Returned path must exist in file system and be directory (not file) path.
-   * Path shouldn't start with slash or backslash.
    * All options that were passed to showDirectoryFilePicker() function will be passed to callback via second argument.
    *
    * @param fs
@@ -58,8 +60,8 @@ export interface SaveFilePickerProvider {
   /**
    * Callback which should return full file path to emulate user selection of given file.
    * To emulate user dialog abortion, return undefined from callback.
-   * If returned file path doesn't  exist, it will be created.
-   * Returned path shouldn't start with slash or backslash, and must be a file (not directory) path.
+   * If returned file path doesn't  exist, it will be created. Existing file will be emptied.
+   * Returned path must be a file (not directory) path.
    * All options passed to showSaveFilePicker() function will be passed to callback via second argument.
    *
    * @param fs
@@ -133,13 +135,25 @@ export class PickersFactory {
   }
 
   /**
-   * Creates showDirectoryPicker() function mock.
+   * Creates showDirectoryPicker() function mock. The pick grants 'read' permission, and 'readwrite' one is requested if
+   * 'mode' option is set to "readwrite".
    */
   createShowDirectoryPicker(): typeof showDirectoryPicker {
-    return async (options: DirectoryPickerOptions = {}) => {
+    return async (options?: DirectoryPickerOptions) => {
+      validateDirectoryPickerOptions(options);
+      options ??= {};
       const { mode = "read" } = options;
       const path = await this.getDirectoryPath(options);
-      await this.requestPermission(path, mode);
+      this.permissionsManager.grant(path, "read");
+      if (mode === "readwrite") {
+        const state = await this.permissionsManager.requestPermission(
+          path,
+          mode
+        );
+        if (state !== "granted") {
+          throwAbortError();
+        }
+      }
       const descriptor = this.fileSystem.getDirectoryDescriptor(path);
       if (!descriptor) {
         throwNotFoundError();
@@ -149,35 +163,36 @@ export class PickersFactory {
   }
 
   /**
-   * Creates showOpenFilePicker() function mock.
+   * Creates showOpenFilePicker() function mock. The pick grants 'read' permission for picked files.
    */
   createShowOpenFilePicker(): typeof showOpenFilePicker {
-    return async (options: OpenFilePickerOptions = {}) => {
-      const paths = await this.getOpenFilePickerPaths(options);
-      const files: FileHandle[] = [];
-      for (const path of paths) {
+    return async (options?: OpenFilePickerOptions) => {
+      validateFilePickerOptions(options);
+      const paths = await this.getOpenFilePickerPaths(options ?? {});
+      const files = paths.map((path) => {
         const descriptor = this.fileSystem.getFileDescriptor(path);
         if (!descriptor) {
           throwNotFoundError();
         }
-        const fileHandle = this.fileHandleFactory.create(descriptor);
-        this.permissionsManager.setState(path, "read", "granted");
-        files.push(fileHandle);
-      }
+        return this.fileHandleFactory.create(descriptor);
+      });
+      paths.forEach((path) => this.permissionsManager.grant(path, "read"));
       return files as [FileHandle];
     };
   }
 
   /**
-   * Creates showSaveFilePicker() function mock.
+   * Creates showSaveFilePicker() function mock. The pick grants 'read' and 'readwrite' permissions for picked file.
    */
   createShowSaveFilePicker(): typeof showSaveFilePicker {
-    return async (options: SaveFilePickerOptions = {}) => {
-      const path = await this.getSaveFilePickerPath(options);
+    return async (options?: SaveFilePickerOptions) => {
+      validateFilePickerOptions(options);
+      const path = await this.getSaveFilePickerPath(options ?? {});
       const descriptor = this.fileSystem.getFileDescriptor(path, {
         create: true,
       })!;
-      await this.requestPermission(path, "readwrite");
+      this.fileSystem.writeFile(descriptor, new ArrayBuffer(0));
+      this.permissionsManager.grant(path, "readwrite");
       return this.fileHandleFactory.create(descriptor);
     };
   }
@@ -200,24 +215,7 @@ export class PickersFactory {
     if (!this.fileSystem.isDirectory(path)) {
       throwTypeMismatchError();
     }
-    return path;
-  }
-
-  /**
-   * Requests permission for given path and mode.
-   *
-   * @param path
-   * @param mode
-   * @private
-   */
-  private async requestPermission(
-    path: string,
-    mode: FileSystemPermissionMode
-  ) {
-    const state = await this.permissionsManager.requestPermission(path, mode);
-    if (state !== "granted") {
-      throwNotAllowedError();
-    }
+    return normalizePath(path);
   }
 
   /**
@@ -232,19 +230,19 @@ export class PickersFactory {
     const { multiple = false } = options;
     const openFilePickerProvider =
       this.openFilePickerProvider || (() => undefined);
-    const paths = await openFilePickerProvider(this.fileSystem, options);
+    const selectedPaths = await openFilePickerProvider(
+      this.fileSystem,
+      options
+    );
 
-    if (!paths || !paths.length) {
+    if (!selectedPaths || !selectedPaths.length) {
       throwAbortError();
     }
+    const paths = selectedPaths.map(normalizePath);
     if (!multiple) {
       paths.splice(1);
     }
     this.ensureHaveSameParent(paths);
-
-    const dirName = dirname(paths[0])!;
-
-    await this.requestPermission(dirName, "read");
 
     for (const path of paths) {
       if (!this.fileSystem.exists(path)) {
@@ -295,6 +293,6 @@ export class PickersFactory {
     if (this.fileSystem.exists(path) && !this.fileSystem.isFile(path)) {
       throwTypeMismatchError();
     }
-    return path;
+    return normalizePath(path);
   }
 }

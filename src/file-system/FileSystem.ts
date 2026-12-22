@@ -1,4 +1,4 @@
-import { dirname, isChildPath, isSubPath } from "../utils";
+import { dirname, normalizePath, toUint8Array } from "../utils";
 import { throwNotFoundError, throwTypeMismatchError } from "../errorHelpers";
 
 /**
@@ -11,7 +11,7 @@ export interface DirectoryDescriptor {
   type: "dir";
 
   /**
-   * Directory full path.
+   * Directory full path in normalized form.
    */
   fullPath: string;
 }
@@ -26,7 +26,7 @@ export interface FileDescriptor {
   type: "file";
 
   /**
-   * File full path.
+   * File full path in normalized form.
    */
   fullPath: string;
 
@@ -47,12 +47,13 @@ export interface FileDescriptor {
 export type FileSystemEntryDescriptor = FileDescriptor | DirectoryDescriptor;
 
 /**
- * File system model class.
+ * File system model class. All methods accept paths in any form, supported by normalizePath() function. Descriptors and
+ * returned paths are always normalized.
  */
 export class FileSystem {
   /**
-   * Registry of file system entries -- directories and files. Keys are full paths to entry, values are directory
-   * or file descriptors.
+   * Registry of file system entries -- directories and files. Keys are normalized full paths to entry, values
+   * are directory or file descriptors.
    * @private
    */
   private registry: Map<string, DirectoryDescriptor | FileDescriptor>;
@@ -68,8 +69,12 @@ export class FileSystem {
    * FileSystem constructor.
    *
    * @param diskSize Virtual disk size in bytes.
+   * @param isOriginPrivate Is it origin private file system. Sync access handles work only there.
    */
-  constructor(private diskSize = Infinity) {
+  constructor(
+    private diskSize = Infinity,
+    readonly isOriginPrivate = false
+  ) {
     this.registry = new Map();
     this.disk = new Map();
     // create file system root
@@ -82,7 +87,7 @@ export class FileSystem {
    * @param path
    */
   exists(path: string): boolean {
-    return this.registry.has(path);
+    return this.getDescriptor(path) !== undefined;
   }
 
   /**
@@ -91,11 +96,7 @@ export class FileSystem {
    * @param path
    */
   isDirectory(path: string): boolean {
-    const descriptor = this.registry.get(path);
-    if (!descriptor) {
-      return false;
-    }
-    return descriptor.type === "dir";
+    return this.getDescriptor(path)?.type === "dir";
   }
 
   /**
@@ -104,11 +105,7 @@ export class FileSystem {
    * @param path
    */
   isFile(path: string): boolean {
-    const descriptor = this.registry.get(path);
-    if (!descriptor) {
-      return false;
-    }
-    return descriptor.type === "file";
+    return this.getDescriptor(path)?.type === "file";
   }
 
   /**
@@ -124,6 +121,7 @@ export class FileSystem {
     path: string,
     options: { recursive?: boolean } = {}
   ): DirectoryDescriptor {
+    path = normalizePath(path);
     if (this.exists(path)) {
       throw new TypeError(`"${path}" already exist.`);
     }
@@ -173,7 +171,7 @@ export class FileSystem {
   ): DirectoryDescriptor | undefined {
     if (this.exists(path)) {
       if (this.isDirectory(path)) {
-        return this.registry.get(path) as DirectoryDescriptor;
+        return this.getDescriptor(path) as DirectoryDescriptor;
       } else {
         throwTypeMismatchError(`"${path}" is not directory.`);
       }
@@ -187,18 +185,22 @@ export class FileSystem {
    * Creates file at given path and returns its descriptor. By default, file size is 0 bytes. If 'size' option is set,
    * the file of given size is created, filled by zeroes.
    * If file parent path doesn't exist, it is created recursively.
-   * Throws TypeError if given path already exists.
+   * Throws TypeError if given path already exists or contains file path.
    * Throws RangeError if given file size is larger than free disk space.
    *
    * @param path
    * @param options
    */
   createFile(path: string, options: { size?: number } = {}): FileDescriptor {
+    path = normalizePath(path);
     if (this.exists(path)) {
       throw new TypeError(`"${path}" already exists.`);
     }
     const dirName = dirname(path);
-    if (dirName !== null && dirName.length && !this.exists(dirName)) {
+    if (dirName !== null && !this.isDirectory(dirName)) {
+      if (this.exists(dirName)) {
+        throw new TypeError(`"${dirName}" is not directory path.`);
+      }
       this.makeDirectory(dirName, { recursive: true });
     }
     const { size = 0 } = options;
@@ -226,7 +228,7 @@ export class FileSystem {
   ): FileDescriptor | undefined {
     if (this.exists(path)) {
       if (this.isFile(path)) {
-        return this.registry.get(path) as FileDescriptor;
+        return this.getDescriptor(path) as FileDescriptor;
       }
       throwTypeMismatchError(`"${path}" is not a file.`);
     }
@@ -237,41 +239,43 @@ export class FileSystem {
   }
 
   /**
-   * Returns file contents for given file descriptor. Descriptor must be concrete object from 'registry' Map.
+   * Returns copy of file contents for given file descriptor. Descriptor must be concrete object from 'registry' Map.
+   * Only bytes from 'start' (inclusive) to 'end' (exclusive) offsets are returned, if they are set.
    * Throws 'NotFoundError' DOMException if file contents for given descriptor couldn't be found on virtual disk.
    *
    * @param descriptor
+   * @param start
+   * @param end
    */
-  readFile(descriptor: FileDescriptor): ArrayBuffer {
+  readFile(descriptor: FileDescriptor, start = 0, end?: number): ArrayBuffer {
     const buffer = this.disk.get(descriptor);
     if (!buffer) {
       throwNotFoundError("No file for given descriptor was found.");
     }
-    return buffer;
+    return buffer.slice(start, end);
   }
 
   /**
-   * Writes given file contents to virtual disk.
+   * Writes copy of given file contents to virtual disk.
    * Throws 'NotFoundError' DOMException if no record on disk was found for given descriptor.
    * Throws RangeError if contents size is larger than free disk space.
    *
    * @param descriptor
    * @param data
    */
-  writeFile(descriptor: FileDescriptor, data: ArrayBuffer) {
+  writeFile(descriptor: FileDescriptor, data: AllowSharedBufferSource) {
     if (!this.disk.has(descriptor)) {
       throwNotFoundError("No allocated memory for given descriptor.");
     }
-    const freeSpace = this.getFreeDiskSpace();
-    const oldFileSize = this.disk.get(descriptor)?.byteLength || 0;
-    if (data.byteLength > freeSpace + oldFileSize) {
+    const availableSpace = this.getAvailableSpace(descriptor);
+    if (data.byteLength > availableSpace) {
       throw new RangeError(
         `Not enough free space to write file. File size: ${
           data.byteLength
-        } bytes; Free disk space: ${freeSpace + oldFileSize} bytes.`
+        } bytes; Free disk space: ${availableSpace} bytes.`
       );
     }
-    this.disk.set(descriptor, data);
+    this.disk.set(descriptor, new Uint8Array(toUint8Array(data)).buffer);
     descriptor.size = data.byteLength;
     descriptor.lastModified = Date.now();
   }
@@ -293,12 +297,13 @@ export class FileSystem {
    * Removes file system entry by its path.
    * Throws 'InvalidModificationError' if given directory path has descendant paths, unless 'recursive' option is set
    * to true.
-   * Throws TypeError if path is root path (empty string).
+   * Throws TypeError if path is root path.
    *
    * @param path
    * @param options
    */
   remove(path: string, options: { recursive?: boolean } = {}) {
+    path = normalizePath(path);
     if (!path.length) {
       throw new TypeError("Root entry is not removable.");
     }
@@ -331,7 +336,7 @@ export class FileSystem {
    * @param path
    */
   getDescriptor(path: string): FileSystemEntryDescriptor | undefined {
-    return this.registry.get(path);
+    return this.registry.get(normalizePath(path));
   }
 
   /**
@@ -340,11 +345,10 @@ export class FileSystem {
    * @param path
    */
   getDescendantPaths(path: string): string[] {
-    const allPaths = Array.from(this.registry.keys());
-    if (!path.length) {
-      return allPaths.filter((p) => p !== "");
-    }
-    return allPaths.filter((p) => isSubPath(p, path));
+    const prefix = this.getDescendantsPrefix(path);
+    return Array.from(this.registry.keys()).filter(
+      (p) => p !== "" && p.startsWith(prefix)
+    );
   }
 
   /**
@@ -353,8 +357,9 @@ export class FileSystem {
    * @param path
    */
   getChildPaths(path: string): string[] {
-    return Array.from(this.registry.keys()).filter(
-      (p) => p !== "" && isChildPath(p, path)
+    const { length } = this.getDescendantsPrefix(path);
+    return this.getDescendantPaths(path).filter(
+      (p) => p.indexOf("/", length) < 0
     );
   }
 
@@ -426,12 +431,37 @@ export class FileSystem {
   }
 
   /**
+   * Returns the largest size in bytes, which given file can have, i.e. free disk space plus current file size.
+   * Throws 'NotFoundError' DOMException if no record on disk was found for given descriptor.
+   *
+   * @param descriptor
+   */
+  getAvailableSpace(descriptor: FileDescriptor): number {
+    const buffer = this.disk.get(descriptor);
+    if (!buffer) {
+      throwNotFoundError("No file for given descriptor was found.");
+    }
+    return this.getFreeDiskSpace() + buffer.byteLength;
+  }
+
+  /**
    * Clears all file system records and virtual disk.
    */
   purge() {
     this.disk.clear();
     this.registry.clear();
     this.registry.set("", { type: "dir", fullPath: "" });
+  }
+
+  /**
+   * Returns string, which paths of all descendants of given path start with.
+   *
+   * @param path
+   * @private
+   */
+  private getDescendantsPrefix(path: string): string {
+    const normalizedPath = normalizePath(path);
+    return normalizedPath && `${normalizedPath}/`;
   }
 
   /**

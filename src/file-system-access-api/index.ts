@@ -6,6 +6,7 @@ export * from "./Handle";
 export * from "./PickersFactory";
 export * from "./SyncAccessHandle";
 export * from "./SyncAccessHandleFactory";
+export * from "./TemporaryFile";
 export * from "./WritableFileStream";
 export * from "./WritableFileStreamFactory";
 export * from "./WritableFileStreamSink";

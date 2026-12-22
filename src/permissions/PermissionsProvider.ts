@@ -37,12 +37,14 @@ export interface PromptPermissionProvider {
  */
 export interface PermissionsProvider {
   /**
-   * Called when permission for given path is created first time.
+   * Called when permission for given path is used first time. The path may not exist in file system. Returned states are
+   * used for this path, and are inherited by its descendants. If nothing is returned, the path inherits states of its
+   * parent, and the root gets "prompt" states. If "read" state is not "granted", "readwrite" can't be "granted" too.
    *
    * @param fs
    * @param path
    */
-  initial(fs: FileSystem, path: string): PermissionsLiteral;
+  initial(fs: FileSystem, path: string): PermissionsLiteral | undefined;
 
   /**
    * Called when permission is requested.
