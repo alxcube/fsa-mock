@@ -351,8 +351,9 @@ export class DirectoryHandle
   }
 
   /**
-   * Creates async iterable iterator for child entries. Every step looks at current children of the directory and returns
-   * the first of them, which was not returned yet.
+   * Creates async iterable iterator for child entries. The list of entries is taken on the first step, so iteration
+   * always ends, even if new entries are created on every step. Entries, which don't exist at the moment of their step,
+   * are skipped.
    *
    * @param valueGetter Function, which creates iterator value for the name of existing child entry.
    * @private
@@ -360,7 +361,7 @@ export class DirectoryHandle
   private createChildsAsyncIterable<T>(
     valueGetter: (name: string) => T
   ): AsyncIterableIterator<T> {
-    const pastPaths = new Set<string>();
+    let childPaths: Iterator<string> | undefined;
     let isFinished = false;
     let ongoingStep: Promise<unknown> = Promise.resolve();
 
@@ -371,12 +372,15 @@ export class DirectoryHandle
         this.ensureCurrentEntryExists();
         await this.ensurePermissionGranted("read", false);
         this.ensureCurrentEntryExists();
-        const path = this.fileSystem
+        childPaths ??= this.fileSystem
           .getChildPaths(this.descriptor.fullPath)
-          .find((childPath) => !pastPaths.has(childPath));
-        if (path !== undefined) {
-          pastPaths.add(path);
-          const value = valueGetter(basename(path));
+          .values();
+        let next = childPaths.next();
+        while (!next.done && !this.fileSystem.exists(next.value)) {
+          next = childPaths.next();
+        }
+        if (!next.done) {
+          const value = valueGetter(basename(next.value));
           isFinished = false;
           return { done: false, value };
         }

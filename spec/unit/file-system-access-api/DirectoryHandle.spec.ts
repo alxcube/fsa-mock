@@ -581,6 +581,16 @@ describe("DirectoryHandle class", () => {
       ["a", "b", "c", "d"].forEach((name) => fs.createFile(`iterated/${name}`));
     });
 
+    it("should return handle of the kind, which exists at the moment of the step", async () => {
+      const iterator = dir.values();
+      await iterator.next();
+      fs.remove("iterated/b");
+      fs.makeDirectory("iterated/b");
+      const { value } = await iterator.next();
+      expect(value).toBeInstanceOf(DirectoryHandle);
+      expect(value.name).toBe("b");
+    });
+
     describe.each(methods)("%s()", (method) => {
       const collect = async (onStep: (name: string) => void = () => {}) => {
         const names: string[] = [];
@@ -600,15 +610,53 @@ describe("DirectoryHandle class", () => {
         expect(names).toEqual(["a", "c", "d"]);
       });
 
-      it("should return entries created during iteration and not repeat recreated ones", async () => {
-        const names = await collect((name) => {
-          if (name === "b") {
-            fs.remove("iterated/a");
-            fs.createFile("iterated/a");
-            fs.createFile("iterated/e");
+      it("should finish when every step creates new entry", async () => {
+        const names: string[] = [];
+        for await (const value of dir[method]()) {
+          const name = getName(value);
+          names.push(name);
+          if (names.length > 10) {
+            break;
           }
+          await dir.getFileHandle(`${name}.bak`, { create: true });
+        }
+        expect(names).toEqual(["a", "b", "c", "d"]);
+        expect(fs.getChildPaths("iterated").length).toBe(8);
+      });
+
+      it("should return entries which exist at the first step, and not repeat recreated ones", async () => {
+        const iterator = dir[method]();
+        fs.createFile("iterated/e");
+        fs.remove("iterated/b");
+        const names = [getName((await iterator.next()).value)];
+        fs.remove("iterated/a");
+        fs.createFile("iterated/a");
+        fs.createFile("iterated/f");
+        for await (const value of iterator) {
+          names.push(getName(value));
+        }
+        expect(names).toEqual(["a", "c", "d", "e"]);
+      });
+
+      it("should check permission and existence on the step after the last entry", async () => {
+        const iterateAll = async () => {
+          const iterator = dir[method]();
+          for (let i = 0; i < 4; i++) {
+            await iterator.next();
+          }
+          return iterator;
+        };
+        let iterator = await iterateAll();
+        permissionsManager.setState("iterated", "read", "prompt");
+        await expect(iterator.next()).rejects.toMatchObject({
+          name: "NotAllowedError",
         });
-        expect(names).toEqual(["a", "b", "c", "d", "e"]);
+        permissionsManager.setState("iterated", "read", "granted");
+        iterator = await iterateAll();
+        fs.remove("iterated", { recursive: true });
+        await expect(iterator.next()).rejects.toMatchObject({
+          name: "NotFoundError",
+        });
       });
 
       it("should not return duplicates from overlapping next() calls", async () => {
