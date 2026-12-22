@@ -78,6 +78,27 @@ describe("FileHandle class", () => {
     });
   });
 
+  describe("getFile().type", () => {
+    // Values are the same as native ones in Chrome.
+    it.each([
+      ["file.txt", "text/plain"],
+      ["FILE.TXT", "text/plain"],
+      ["page.min.html", "text/html"],
+      ["data.json", "application/json"],
+      [".png", "image/png"],
+      ["photo.jpg", "image/jpeg"],
+      ["archive.gz", "application/gzip"],
+      ["archive.tar.gz", ""],
+      ["file.unknown", ""],
+      ["file.constructor", ""],
+      ["file.png.", ""],
+      ["txt", ""],
+    ])("should be derived from extension of %s", async (name, type) => {
+      const file = await factory.create(fs.createFile(name)).getFile();
+      expect(file.type).toBe(type);
+    });
+  });
+
   describe("createSyncAccessHandle() method", () => {
     it("should return instance of SyncAccessHandle", async () => {
       const syncAccessHandle = await handle.createSyncAccessHandle();

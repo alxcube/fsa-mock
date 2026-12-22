@@ -5,6 +5,7 @@ import { throwNotFoundError } from "../errorHelpers";
 import type { SyncAccessHandleFactory } from "./SyncAccessHandleFactory";
 import type { WritableFileStreamFactory } from "./WritableFileStreamFactory";
 import type { PermissionsManager } from "../permissions";
+import { getFileType } from "./fileType";
 
 /**
  * FileSystemFileHandle mock class.
@@ -59,6 +60,7 @@ export class FileHandle extends Handle implements FileSystemFileHandle {
     const buffer = this.fileSystem.readFile(descriptor);
     return new File([buffer], this.name, {
       lastModified: descriptor.lastModified,
+      type: getFileType(this.name),
     });
   }
 
