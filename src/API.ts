@@ -13,7 +13,7 @@ import {
   SyncAccessHandle,
   WritableFileStream,
 } from "./file-system-access-api";
-import { restoreOriginalImplementations } from "./restoreOriginalImplementations.ts";
+import { replaceOriginals, restoreOriginals } from "./globalMembers.ts";
 import type { FileSystem } from "./file-system";
 import type {
   PermissionsManager,
@@ -31,39 +31,46 @@ export class API {
   private context?: GlobalContext;
 
   /**
-   * Creates new context and replaces original File System Access API implementations to mocked ones.
+   * Creates new context and replaces original File System Access API implementations to mocked ones. If the mock is
+   * already installed, it is replaced by the new one.
    *
    * @param options
    */
   install(options: BootstrapOptions = {}) {
-    this.context = bootstrap(options);
-    self.FileSystemHandle = Handle as unknown as typeof FileSystemHandle;
-    self.FileSystemFileHandle =
-      FileHandle as unknown as typeof FileSystemFileHandle;
-    self.FileSystemDirectoryHandle =
-      DirectoryHandle as unknown as typeof FileSystemDirectoryHandle;
-    self.FileSystemWritableFileStream = WritableFileStream;
-    self.showDirectoryPicker =
-      this.context.pickersFactory.createShowDirectoryPicker();
-    self.showOpenFilePicker =
-      this.context.pickersFactory.createShowOpenFilePicker();
-    self.showSaveFilePicker =
-      this.context.pickersFactory.createShowSaveFilePicker();
-    if ("FileSystemSyncAccessHandle" in self) {
-      self.FileSystemSyncAccessHandle = SyncAccessHandle;
+    const { pickersFactory, opfs } = (this.context = bootstrap(options));
+    replaceOriginals(
+      {
+        FileSystemHandle: Handle,
+        FileSystemFileHandle: FileHandle,
+        FileSystemDirectoryHandle: DirectoryHandle,
+        FileSystemWritableFileStream: WritableFileStream,
+        showDirectoryPicker: pickersFactory.createShowDirectoryPicker(),
+        showOpenFilePicker: pickersFactory.createShowOpenFilePicker(),
+        showSaveFilePicker: pickersFactory.createShowSaveFilePicker(),
+        // Browsers expose this class only in dedicated workers, and tested code may detect support of the API by it.
+        ...("FileSystemSyncAccessHandle" in globalThis && {
+          FileSystemSyncAccessHandle: SyncAccessHandle,
+        }),
+      },
+      async () =>
+        opfs.directoryHandleFactory.create(
+          opfs.fileSystem.getDirectoryDescriptor("")
+        )
+    );
+  }
+
+  /**
+   * Restores original File System Access API implementations. Does nothing if the mock is not installed.
+   */
+  uninstall() {
+    if (this.context) {
+      restoreOriginals();
+      this.context = undefined;
     }
   }
 
   /**
-   * Restores original File System Access API implementations.
-   */
-  uninstall() {
-    restoreOriginalImplementations(self);
-    this.context = undefined;
-  }
-
-  /**
-   * Returns FileSystem object.
+   * Returns local FileSystem object, i.e. the one that pickers give access to. All helper methods work with it.
    */
   fs(): FileSystem {
     if (!this.context) {
@@ -73,7 +80,17 @@ export class API {
   }
 
   /**
-   * Returns PermissionsManager object.
+   * Returns FileSystem object of origin private file system, which navigator.storage.getDirectory() gives access to.
+   */
+  opfs(): FileSystem {
+    if (!this.context) {
+      this.throwNotInstalled();
+    }
+    return this.context.opfs.fileSystem;
+  }
+
+  /**
+   * Returns PermissionsManager object of local file system.
    */
   pm(): PermissionsManager {
     if (!this.context) {
@@ -197,7 +214,7 @@ export class API {
   }
 
   /**
-   * Sets file system disk size.
+   * Sets disk size of local file system.
    *
    * @param size
    */

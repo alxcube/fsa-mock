@@ -5,6 +5,7 @@ import { throwNotFoundError } from "../errorHelpers";
 import type { SyncAccessHandleFactory } from "./SyncAccessHandleFactory";
 import type { WritableFileStreamFactory } from "./WritableFileStreamFactory";
 import type { PermissionsManager } from "../permissions";
+import { getFileType } from "./fileType";
 
 /**
  * FileSystemFileHandle mock class.
@@ -59,14 +60,22 @@ export class FileHandle extends Handle implements FileSystemFileHandle {
     const buffer = this.fileSystem.readFile(descriptor);
     return new File([buffer], this.name, {
       lastModified: descriptor.lastModified,
+      type: getFileType(this.name),
     });
   }
 
   /**
-   * {@inheritDoc}
+   * Creates sync access handle. Rejects with 'InvalidStateError' DOMException if the file is not in origin private file
+   * system. Unlike in browsers, the method is available not only in dedicated workers.
    */
   async createSyncAccessHandle(): Promise<SyncAccessHandle> {
     await this.ensurePermissionGranted("readwrite");
+    if (!this.fileSystem.isOriginPrivate) {
+      throw new DOMException(
+        "Sync access handles can be created only for files in the origin private file system.",
+        "InvalidStateError"
+      );
+    }
     return this.syncAccessHandleFactory.create(this.locateFile());
   }
 

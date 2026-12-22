@@ -26,11 +26,7 @@ describe("FileHandle class", () => {
       fileSystem: fs,
       permissionsManager,
       fileHandleFactory: factory,
-    } = bootstrap({
-      readPermission: "granted",
-      readwritePermission: "granted",
-      resolveToPermission: "granted",
-    }));
+    } = bootstrap().opfs); // Sync access handles work only in OPFS.
 
     descriptor = fs.createFile(path);
     fs.writeFile(descriptor, new Uint8Array([1, 2, 3]).buffer);
@@ -79,6 +75,27 @@ describe("FileHandle class", () => {
         expect(e).toBeInstanceOf(DOMException);
         expect((e as DOMException).name).toBe("NotFoundError");
       }
+    });
+  });
+
+  describe("getFile().type", () => {
+    // Values are the same as native ones in Chrome.
+    it.each([
+      ["file.txt", "text/plain"],
+      ["FILE.TXT", "text/plain"],
+      ["page.min.html", "text/html"],
+      ["data.json", "application/json"],
+      [".png", "image/png"],
+      ["photo.jpg", "image/jpeg"],
+      ["archive.gz", "application/gzip"],
+      ["archive.tar.gz", ""],
+      ["file.unknown", ""],
+      ["file.constructor", ""],
+      ["file.png.", ""],
+      ["txt", ""],
+    ])("should be derived from extension of %s", async (name, type) => {
+      const file = await factory.create(fs.createFile(name)).getFile();
+      expect(file.type).toBe(type);
     });
   });
 
