@@ -45,7 +45,8 @@ export interface BootstrapOptions {
   readPermission?: PermissionState;
 
   /**
-   * Initial permission state for 'readwrite' mode. Ignored if 'permissionProvider' option is set.
+   * Initial permission state for 'readwrite' mode. Ignored if 'permissionProvider' option is set. It can't be "granted"
+   * unless 'readPermission' is "granted" too.
    * @default "prompt"
    */
   readwritePermission?: PermissionState;

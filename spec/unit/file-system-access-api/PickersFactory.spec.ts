@@ -9,6 +9,7 @@ import {
 } from "../../../src";
 
 describe("PickerFactories class", () => {
+  const notAllowed = { name: "NotAllowedError" };
   let fileSystem: FileSystem;
   let permissionsManager: PermissionsManager;
   let pickersFactory: PickersFactory;
@@ -101,25 +102,64 @@ describe("PickerFactories class", () => {
         }
       });
 
-      it("should reject with NotAllowedError DOMException if permission provider returned 'denied' state for 'read' mode", async () => {
-        permissionsManager.setPromptPermissionProvider(() => "denied");
-        try {
-          await showPicker();
-          expect.fail("Should throw DOMException");
-        } catch (e) {
-          expect(e).toBeInstanceOf(DOMException);
-          expect((e as DOMException).name).toBe("NotAllowedError");
-        }
+      it("should grant 'read' permission without prompt", async () => {
+        const prompt = vi.fn(() => "denied" as const);
+        permissionsManager.setPromptPermissionProvider(prompt);
+        const handle = await showPicker();
+        expect(await handle.queryPermission({ mode: "read" })).toBe("granted");
+        expect(prompt).not.toHaveBeenCalled();
       });
 
-      it("should reject with NotAllowedError DOMException if 'mode' option is set to 'readwrite' and permission provider returned 'denied' state for 'readwrite' mode", async () => {
+      it("should prompt only for 'readwrite' permission when 'mode' option is set to 'readwrite'", async () => {
+        const prompt = vi.fn(() => "granted" as const);
+        permissionsManager.setPromptPermissionProvider(prompt);
+        await showPicker({ mode: "readwrite" });
+        expect(prompt).toHaveBeenCalledExactlyOnceWith(
+          "readwrite",
+          fileSystem,
+          ""
+        );
+      });
+
+      it("should keep 'denied' state, which was set before the pick", async () => {
+        fileSystem.createFile("dir/file");
+        pickersFactory.setDirectoryPickerProvider(() => "dir");
+        permissionsManager.setState("dir/file", "read", "denied");
+        const parent = await showPicker();
+        const file = await parent.getFileHandle("file");
+        await expect(file.getFile()).rejects.toMatchObject(notAllowed);
+
+        permissionsManager.setState("dir", "read", "denied");
+        const handle = await showPicker();
+        expect(await handle.queryPermission()).toBe("denied");
+        await expect(handle.getFileHandle("file")).rejects.toMatchObject(
+          notAllowed
+        );
+        await expect(showPicker({ mode: "readwrite" })).rejects.toMatchObject({
+          name: "AbortError",
+        });
+      });
+
+      it("should reject with NotFoundError if directory is removed while permission is prompted", async () => {
+        fileSystem.makeDirectory("dir");
+        pickersFactory.setDirectoryPickerProvider(() => "dir");
+        permissionsManager.setPromptPermissionProvider(() => {
+          fileSystem.remove("dir");
+          return "granted";
+        });
+        await expect(showPicker({ mode: "readwrite" })).rejects.toMatchObject({
+          name: "NotFoundError",
+        });
+      });
+
+      it("should reject with AbortError DOMException if 'mode' option is set to 'readwrite' and permission provider returned 'denied' state for 'readwrite' mode", async () => {
         permissionsManager.setPromptPermissionProvider(() => "denied");
         try {
           await showPicker({ mode: "readwrite" });
           expect.fail("Should throw DOMException");
         } catch (e) {
           expect(e).toBeInstanceOf(DOMException);
-          expect((e as DOMException).name).toBe("NotAllowedError");
+          expect((e as DOMException).name).toBe("AbortError");
         }
       });
     });
@@ -228,16 +268,35 @@ describe("PickerFactories class", () => {
         }
       });
 
-      it("should reject with NotAllowedError DOMException if permission provider returned 'denied' state for 'read' mode for files parent directory", async () => {
-        permissionsManager.setPromptPermissionProvider(() => "denied");
+      it("should grant 'read' permission only for picked files and without prompt", async () => {
+        const prompt = vi.fn(() => "denied" as const);
+        permissionsManager.setPromptPermissionProvider(prompt);
+        pickersFactory.setOpenFilePickerProvider(() => ["file1", "file2"]);
+        await showPicker({ multiple: true });
+        expect(prompt).not.toHaveBeenCalled();
+        const getState = (path: string) =>
+          permissionsManager.getState(path, "read");
+        expect(["file1", "file2", "file3", ""].map(getState)).toEqual([
+          "granted",
+          "granted",
+          "prompt",
+          "prompt",
+        ]);
+      });
+
+      it("should keep 'denied' state, which was set before the pick", async () => {
+        permissionsManager.setState("file1", "read", "denied");
         pickersFactory.setOpenFilePickerProvider(() => ["file1"]);
-        try {
-          await showPicker();
-          expect.fail("Should throw DOMException");
-        } catch (e) {
-          expect(e).toBeInstanceOf(DOMException);
-          expect((e as DOMException).name).toBe("NotAllowedError");
-        }
+        const [handle] = await showPicker();
+        await expect(handle.getFile()).rejects.toMatchObject(notAllowed);
+      });
+
+      it("should not grant anything when it rejects", async () => {
+        pickersFactory.setOpenFilePickerProvider(() => ["file1", "missing"]);
+        await expect(showPicker({ multiple: true })).rejects.toMatchObject({
+          name: "NotFoundError",
+        });
+        expect(permissionsManager.getState("file1", "read")).toBe("prompt");
       });
 
       it("should reject with NotFoundError DOMException if any of returned by OpenFilePickerProvider paths doesn't exist", async () => {
@@ -358,16 +417,56 @@ describe("PickerFactories class", () => {
         }
       });
 
-      it("should reject with NotAllowedError DOMException if permission provider returned 'denied' state for 'readwrite' mode", async () => {
-        permissionsManager.setPromptPermissionProvider(() => "denied");
+      it("should grant 'read' and 'readwrite' permissions only for picked file and without prompt", async () => {
+        const prompt = vi.fn(() => "denied" as const);
+        permissionsManager.setPromptPermissionProvider(prompt);
         pickersFactory.setSaveFilePickerProvider(() => "file");
-        try {
-          await showPicker();
-          expect.fail("Should throw DOMException");
-        } catch (e) {
-          expect(e).toBeInstanceOf(DOMException);
-          expect((e as DOMException).name).toBe("NotAllowedError");
+        const handle = await showPicker();
+        expect(await handle.queryPermission({ mode: "read" })).toBe("granted");
+        expect(await handle.queryPermission({ mode: "readwrite" })).toBe(
+          "granted"
+        );
+        expect(permissionsManager.getState("", "read")).toBe("prompt");
+        expect(prompt).not.toHaveBeenCalled();
+      });
+
+      it("should empty existing file", async () => {
+        const descriptor = fileSystem.getFileDescriptor("file")!;
+        fileSystem.writeFile(descriptor, new Uint8Array([1, 2, 3]));
+        pickersFactory.setSaveFilePickerProvider(() => "file");
+        const handle = await showPicker();
+        expect((await handle.getFile()).size).toBe(0);
+        expect(fileSystem.getFileDescriptor("file")).toBe(descriptor);
+      });
+
+      it("should keep 'denied' state, which was set before the pick", async () => {
+        permissionsManager.setState("dir/new", "readwrite", "denied");
+        pickersFactory.setSaveFilePickerProvider(() => "dir/new");
+        const handle = await showPicker();
+        await expect(handle.createWritable()).rejects.toMatchObject(notAllowed);
+        await expect(handle.getFile()).resolves.toBeInstanceOf(File);
+      });
+
+      it("should not change file system when it rejects", async () => {
+        const descriptor = fileSystem.getFileDescriptor("file")!;
+        fileSystem.writeFile(descriptor, new Uint8Array([1, 2, 3]));
+        const invalidOptions = { id: "a b" };
+        for (const [path, options] of [
+          ["file", invalidOptions],
+          ["new", invalidOptions],
+          ["file/a/b", {}],
+          ["/", {}],
+          ["", {}],
+        ] as const) {
+          pickersFactory.setSaveFilePickerProvider(() => path);
+          await expect(showPicker(options)).rejects.toThrow();
         }
+        pickersFactory.setSaveFilePickerProvider(() => {
+          throw new Error("provider error");
+        });
+        await expect(showPicker()).rejects.toThrow("provider error");
+        expect(fileSystem.getDescendantPaths("")).toEqual(["file"]);
+        expect(fileSystem.getFileSize("file")).toBe(3);
       });
 
       it("should reject with TypeMismatchError DOMException if path returned by SaveFilePickerProvider is directory path", async () => {
@@ -382,6 +481,163 @@ describe("PickerFactories class", () => {
         }
       });
     });
+  });
+
+  describe("options validation", () => {
+    const provider = vi.fn();
+    const accept = (suffixes: unknown, type = "text/plain") => ({
+      types: [{ accept: { [type]: suffixes } }],
+    });
+
+    const callPicker = (name: string, options: unknown) => {
+      pickersFactory.setDirectoryPickerProvider(provider);
+      pickersFactory.setOpenFilePickerProvider(provider);
+      pickersFactory.setSaveFilePickerProvider(provider);
+      const pickers = {
+        showOpenFilePicker: pickersFactory.createShowOpenFilePicker(),
+        showSaveFilePicker: pickersFactory.createShowSaveFilePicker(),
+        showDirectoryPicker: pickersFactory.createShowDirectoryPicker(),
+      };
+      return pickers[name as keyof typeof pickers](options as never);
+    };
+    // The provider returns undefined, so valid options lead to AbortError.
+    const expectValid = async (name: string, options: unknown) => {
+      await expect(callPicker(name, options)).rejects.toMatchObject({
+        name: "AbortError",
+      });
+      expect(provider).toHaveBeenCalledOnce();
+    };
+    const expectInvalid = async (name: string, options: unknown) => {
+      await expect(callPicker(name, options)).rejects.toThrow(TypeError);
+      expect(provider).not.toHaveBeenCalled();
+    };
+
+    describe.each([
+      "showOpenFilePicker",
+      "showSaveFilePicker",
+      "showDirectoryPicker",
+    ])("%s()", (name) => {
+      it.each([
+        undefined,
+        null,
+        {},
+        { id: "" },
+        { id: null },
+        { id: "aZ_-09" },
+        { id: "a".repeat(32) },
+        { startIn: undefined },
+        ...[
+          "desktop",
+          "documents",
+          "downloads",
+          "music",
+          "pictures",
+          "videos",
+        ].map((startIn) => ({ startIn })),
+      ])("should accept %o", (options) => expectValid(name, options));
+
+      it("should accept handle in 'startIn' option", async () => {
+        const root = bootstrap();
+        const { directoryHandleFactory, fileSystem } = root;
+        const startIn = directoryHandleFactory.create(
+          fileSystem.getDirectoryDescriptor("")
+        );
+        await expectValid(name, { startIn });
+      });
+
+      it.each([
+        "string",
+        1,
+        { id: "a b" },
+        { id: "a.b" },
+        { id: "é" },
+        { id: "a\n" },
+        { id: "a".repeat(33) },
+        { startIn: "home" },
+        { startIn: "" },
+        { startIn: null },
+        { startIn: {} },
+        Object.create({ id: "a b" }),
+      ])("should reject %o with TypeError", (options) =>
+        expectInvalid(name, options)
+      );
+    });
+
+    describe("showDirectoryPicker()", () => {
+      it.each(["write", "", null])("should reject mode '%s'", (mode) =>
+        expectInvalid("showDirectoryPicker", { mode })
+      );
+    });
+
+    describe.each(["showOpenFilePicker", "showSaveFilePicker"])(
+      "%s() with 'types' and 'excludeAcceptAllOption' options",
+      (name) => {
+        it.each([
+          { types: [] },
+          { types: [null] },
+          { types: [{}] },
+          { types: [{ accept: {} }], excludeAcceptAllOption: true },
+          { ...accept(".a"), excludeAcceptAllOption: true },
+          accept([]),
+          accept([".a", ".tar.gz", ".c++", "..a", ".7z"]),
+          accept(`.${"a".repeat(15)}`),
+          ...[
+            "image/*",
+            "*/*",
+            "TEXT/PLAIN",
+            "image/svg+xml",
+            " text/plain ",
+            "text/plain;",
+            "text/plain;a",
+            "text/plain;a=",
+          ].map((type) => accept(".a", type)),
+        ])("should accept %o", (options) => expectValid(name, options));
+
+        it.each([
+          { types: null },
+          { types: {} },
+          { types: "" },
+          { types: [1] },
+          { types: [{ accept: null }] },
+          { types: [{ accept: "text/plain" }] },
+          { excludeAcceptAllOption: true },
+          { excludeAcceptAllOption: true, types: [] },
+          ...[
+            "",
+            "txt",
+            ".",
+            ".a.",
+            ".a b",
+            ".a_b",
+            ".a-b",
+            ".*",
+            ".é",
+            ".a\n",
+            `.${"a".repeat(16)}`,
+            null,
+            [""],
+            [".a", "b"],
+          ].map((suffixes) => accept(suffixes)),
+          ...[
+            "",
+            "text",
+            "text/",
+            "/plain",
+            "text/plain/a",
+            "te xt/plain",
+            "text /plain",
+            "text/pl ain",
+            "text/é",
+            "text/plain;charset=utf-8",
+            "text/plain; a=b",
+            "text/plain;a;b=c",
+            'text/plain;a=""',
+          ].map((type) => accept(".a", type)),
+        ])("should reject %o with TypeError", (options) =>
+          expectInvalid(name, options)
+        );
+      }
+    );
   });
 
   describe("paths normalization", () => {

@@ -285,4 +285,141 @@ describe("API class", () => {
       });
     });
   });
+
+  describe("user flows", () => {
+    const notAllowed = { name: "NotAllowedError" };
+    const setText = (path: string, text: string) =>
+      mock.createFile(path, new TextEncoder().encode(text));
+    const getText = (path: string) =>
+      new TextDecoder().decode(mock.contents(path));
+    const save = async (handle: FileSystemFileHandle, text: string) => {
+      const writable = await handle.createWritable();
+      await writable.write(text);
+      await writable.close();
+    };
+
+    beforeEach(() => {
+      mock.install();
+    });
+
+    it("should open file and write to it after single prompt", async () => {
+      setText("dir/file", "old");
+      const prompt = vi.fn(() => "granted" as const);
+      mock.onPromptPermission(prompt);
+      mock.onOpenFilePicker(() => ["dir/file"]);
+
+      const [handle] = await showOpenFilePicker();
+      expect(await (await handle.getFile()).text()).toBe("old");
+      expect(prompt).not.toHaveBeenCalled();
+      await save(handle, "new");
+      await save(handle, "newest");
+      expect(getText("dir/file")).toBe("newest");
+      expect(prompt).toHaveBeenCalledExactlyOnceWith(
+        "readwrite",
+        mock.fs(),
+        "dir/file"
+      );
+    });
+
+    it("should save new and existing files without prompt", async () => {
+      setText("dir/existing", "old contents");
+      const prompt = vi.fn(() => "denied" as const);
+      mock.onPromptPermission(prompt);
+      for (const path of ["dir/existing", "new/file"]) {
+        mock.onSaveFilePicker(() => path);
+        const handle = await showSaveFilePicker();
+        expect(getText(path)).toBe("");
+        await save(handle, "saved");
+        expect(getText(path)).toBe("saved");
+      }
+      expect(prompt).not.toHaveBeenCalled();
+    });
+
+    it("should pick directory and create files in it after single prompt", async () => {
+      setText("dir/existing", "text");
+      const prompt = vi.fn(() => "granted" as const);
+      mock.onPromptPermission(prompt);
+      mock.onDirectoryPicker(() => "dir");
+
+      const directory = await showDirectoryPicker();
+      const names: string[] = [];
+      for await (const [name, handle] of directory) {
+        names.push(name);
+        expect(await handle.queryPermission()).toBe("granted");
+      }
+      expect(names).toEqual(["existing"]);
+      expect(prompt).not.toHaveBeenCalled();
+
+      for (const name of ["a", "b"]) {
+        const file = await directory.getFileHandle(name, { create: true });
+        await save(file, name);
+        expect(getText(`dir/${name}`)).toBe(name);
+      }
+      expect(prompt).toHaveBeenCalledExactlyOnceWith(
+        "readwrite",
+        mock.fs(),
+        "dir"
+      );
+    });
+
+    it("should pick directory for writing", async () => {
+      mock.makeDir("dir");
+      mock.onDirectoryPicker(() => "dir");
+      const directory = await showDirectoryPicker({ mode: "readwrite" });
+      const file = await directory.getFileHandle("file", { create: true });
+      await save(file, "text");
+      expect(getText("dir/file")).toBe("text");
+    });
+
+    it("should deny writing by callback", async () => {
+      setText("dir/file", "old");
+      mock.onPromptPermission(() => "denied");
+      mock.onOpenFilePicker(() => ["dir/file"]);
+      mock.onDirectoryPicker(() => "dir");
+
+      const [handle] = await showOpenFilePicker();
+      await expect(handle.createWritable()).rejects.toMatchObject(notAllowed);
+      expect(await (await handle.getFile()).text()).toBe("old");
+
+      const directory = await showDirectoryPicker();
+      await expect(
+        directory.getFileHandle("new", { create: true })
+      ).rejects.toMatchObject(notAllowed);
+      expect(mock.exists("dir/new")).toBe(false);
+      await expect(
+        showDirectoryPicker({ mode: "readwrite" })
+      ).rejects.toMatchObject({ name: "AbortError" });
+    });
+
+    it("should deny access by setPermission() called before the pick", async () => {
+      setText("dir/file", "old");
+      mock.setPermission("dir/file", "read", "denied");
+      mock.setPermission("dir/new", "readwrite", "denied");
+      mock.onOpenFilePicker(() => ["dir/file"]);
+      mock.onSaveFilePicker(() => "dir/new");
+      mock.onDirectoryPicker(() => "dir");
+
+      const [opened] = await showOpenFilePicker();
+      await expect(opened.getFile()).rejects.toMatchObject(notAllowed);
+      const saved = await showSaveFilePicker();
+      await expect(saved.createWritable()).rejects.toMatchObject(notAllowed);
+
+      const directory = await showDirectoryPicker({ mode: "readwrite" });
+      const file = await directory.getFileHandle("file");
+      await expect(file.getFile()).rejects.toMatchObject(notAllowed);
+      const created = await directory.getFileHandle("new", { create: true });
+      await expect(created.createWritable()).rejects.toMatchObject(notAllowed);
+      expect(getText("dir/file")).toBe("old");
+    });
+
+    it("should deny access by setPermission() called after the pick", async () => {
+      mock.onSaveFilePicker(() => "file");
+      const handle = await showSaveFilePicker();
+      const writable = await handle.createWritable();
+      await writable.write("text");
+      mock.setPermission("file", "readwrite", "denied");
+      await expect(writable.close()).rejects.toMatchObject(notAllowed);
+      expect(getText("file")).toBe("");
+    });
+  });
 });
